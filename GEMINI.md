@@ -61,6 +61,10 @@ Para cualquier cambio de código en la app:
 No cargues skills con `lookup_skill` salvo que apliquen directamente a la tarea actual:
 
 - **Activos en el flujo de Nexo:** `explore-codebase`, `code-implementer`, `ponytail` (always-on abajo), `github`.
+- **Skills Android oficiales instalados (cargar solo cuando la tarea toque ese dominio):**
+  - **Diseño y UI Compose:** `mobile-android-design` (Material 3, temas, componentes), `adaptive` (layouts adaptables), `edge-to-edge` (insets/barras del sistema), `navigation-3`.
+  - **Rendimiento y compilación:** `jetpack-compose-performance` (recomposiciones/frames), `anr-audit-and-fix` (riesgos de ANR), `r8-analyzer` (ProGuard/R8).
+  - **Seguridad, widgets y QA:** `android-permissions-security`, `android-intent-security`, `glance-appwidget-updates-and-memory`, `testing-setup`, `play-policy-insights`.
 - **Útiles puntualmente (bajo costo):**
   - `work-unit-commits`: cuando una feature toque muchos archivos y convenga dividirla en commits atómicos/reversibles.
   - `cognitive-doc-design`: al escribir o resumir docs, README o planes largos para mantenerlos cortos y escaneables.
