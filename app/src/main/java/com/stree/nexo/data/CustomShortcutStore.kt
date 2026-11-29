@@ -27,12 +27,15 @@ class CustomShortcutStore(context: Context) {
     }
 
     fun add(label: String, target: String): CustomShortcut {
+        val normalized = normalizeTarget(target)
         val shortcut = CustomShortcut(
             id = UUID.randomUUID().toString(),
             label = label.trim(),
-            target = normalizeTarget(target)
+            target = normalized
         )
-        save(all() + shortcut)
+        if (shortcut.label.isNotBlank() && normalized.isNotBlank()) {
+            save(all() + shortcut)
+        }
         return shortcut
     }
 
@@ -56,12 +59,25 @@ class CustomShortcutStore(context: Context) {
 
     private fun normalizeTarget(target: String): String {
         val trimmed = target.trim()
-        return if ("://" in trimmed || trimmed.startsWith("tel:") ||
-            trimmed.startsWith("mailto:") || trimmed.startsWith("sms:")
-        ) {
-            trimmed
+        if (trimmed.isEmpty()) return ""
+        val hasExplicitScheme = "://" in trimmed ||
+            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(trimmed)
+        val candidate = if (hasExplicitScheme) trimmed else "https://$trimmed"
+        val scheme = runCatching { android.net.Uri.parse(candidate).scheme?.lowercase() }.getOrNull()
+        return if (scheme != null && (scheme in SAFE_EXTERNAL_SCHEMES || scheme in INTERNAL_SCHEMES)) {
+            candidate
         } else {
-            "https://$trimmed"
+            ""
+        }
+    }
+
+    companion object {
+        private val SAFE_EXTERNAL_SCHEMES = setOf("https", "http", "mailto", "tel", "spotify", "geo")
+        private val INTERNAL_SCHEMES = setOf("nexo-pair", "nexo-folder", "nexo-app", "nexo-contact")
+
+        fun isSafeExternalUri(uri: android.net.Uri?): Boolean {
+            val scheme = uri?.scheme?.lowercase() ?: return false
+            return scheme in SAFE_EXTERNAL_SCHEMES
         }
     }
 }

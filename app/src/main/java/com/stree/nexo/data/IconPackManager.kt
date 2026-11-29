@@ -27,6 +27,7 @@ object IconPackManager {
 
     private const val ICON_PACK_STUDIO_EXPORTED = "ginlemon.iconpackstudio.exported"
     private const val COMPOSITE_SIZE_PX = 192
+    private const val MAX_FILTER_ITEMS = 25_000
 
     private val ICON_PACK_ACTIONS = listOf(
         "org.adw.launcher.THEMES",
@@ -154,17 +155,21 @@ object IconPackManager {
         var scale = 0.78f
 
         fun parse(parser: XmlPullParser) {
+            var itemCount = 0
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
                 if (event == XmlPullParser.START_TAG) {
                     when (parser.name?.lowercase()) {
                         "item" -> {
-                            val component = parser.getAttributeValue(null, "component")
-                            val drawable = parser.getAttributeValue(null, "drawable")?.trim()
-                            if (!component.isNullOrBlank() && !drawable.isNullOrBlank()) {
-                                parseComponentKey(component)?.let { (pkg, cls) ->
-                                    componentMap["$pkg/$cls"] = drawable
-                                    packageMap.putIfAbsent(pkg, drawable)
+                            if (itemCount < MAX_FILTER_ITEMS) {
+                                itemCount++
+                                val component = parser.getAttributeValue(null, "component")
+                                val drawable = parser.getAttributeValue(null, "drawable")?.trim()
+                                if (!component.isNullOrBlank() && !drawable.isNullOrBlank()) {
+                                    parseComponentKey(component)?.let { (pkg, cls) ->
+                                        componentMap["$pkg/$cls"] = drawable
+                                        packageMap.putIfAbsent(pkg, drawable)
+                                    }
                                 }
                             }
                         }
@@ -193,7 +198,10 @@ object IconPackManager {
         if (!parsed) {
             runCatching {
                 res.assets.open("appfilter.xml").use { stream ->
-                    val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+                    val factory = XmlPullParserFactory.newInstance().apply {
+                        isNamespaceAware = false
+                        setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+                    }
                     val parser = factory.newPullParser()
                     parser.setInput(stream, "UTF-8")
                     parse(parser)

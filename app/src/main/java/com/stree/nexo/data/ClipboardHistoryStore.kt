@@ -2,6 +2,7 @@ package com.stree.nexo.data
 
 import android.app.PendingIntent
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
@@ -106,9 +107,20 @@ object ClipboardHistoryStore {
         return true
     }
 
+    fun isSensitiveClip(clip: ClipData?): Boolean {
+        val extras = clip?.description?.extras ?: return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)
+        ) {
+            return true
+        }
+        return extras.getBoolean("android.content.extra.IS_SENSITIVE", false)
+    }
+
     fun readSystemClipboard(context: Context): String? {
         val cm = context.getSystemService(ClipboardManager::class.java) ?: return null
         val clip = runCatching { cm.primaryClip }.getOrNull() ?: return null
+        if (isSensitiveClip(clip)) return null
         if (clip.itemCount <= 0) return null
         val text = runCatching { clip.getItemAt(0).coerceToText(context)?.toString() }.getOrNull()
             ?.trim()

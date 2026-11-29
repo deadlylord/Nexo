@@ -183,6 +183,15 @@ class DynamicIslandView(context: Context) : View(context) {
     private var launchPulseAnimator: ValueAnimator? = null
     private var launchPulseScaleX = 1f
     private var launchPulseScaleY = 1f
+    private var screenInteractive = true
+    private var windowVisible = true
+
+    // Preferencias cacheadas para no tocar SharedPreferences dentro de onDraw() a 60fps
+    private var cachedPanelStyle: PanelStyle = Prefs.panelStyle(context)
+    private var cachedUseTheme: Boolean = Prefs.dynamicIslandUseTheme(context)
+    private var cachedCameraGapDp: Int = Prefs.dynamicIslandCameraGap(context)
+    private var cachedIdleHeightDp: Int = Prefs.dynamicIslandIdleHeight(context)
+    private var cachedNotificationPill: Boolean = Prefs.islandNotificationPill(context)
 
     // Estado de transición animada de letras
     private var prevLyricsPrimary: String = ""
@@ -329,10 +338,11 @@ class DynamicIslandView(context: Context) : View(context) {
     private val wavePath = Path()
     private val iconRect = RectF()
 
-    private fun cameraTopSafeDp(): Int {
-        val gap = Prefs.dynamicIslandCameraGap(context)
+    private fun cameraTopSafeDp(useCached: Boolean = false): Int {
+        val gap = if (useCached) cachedCameraGapDp else Prefs.dynamicIslandCameraGap(context)
         if (gap <= 0) return 8
-        return (Prefs.dynamicIslandIdleHeight(context) + 4).coerceIn(22, 46)
+        val idleH = if (useCached) cachedIdleHeightDp else Prefs.dynamicIslandIdleHeight(context)
+        return (idleH + 4).coerceIn(22, 46)
     }
 
     private fun hasSatellite(targetMode: IslandMode = state.mode, sat: IslandSatellite = state.satellite): Boolean =
@@ -451,9 +461,29 @@ class DynamicIslandView(context: Context) : View(context) {
         return lyricsChipH + playlistH
     }
 
-    fun render(newState: IslandDisplayState) {
+    fun refreshPrefs() {
         backgroundAlpha = Prefs.dynamicIslandOpacity(context) * 255 / 100
         textScale = Prefs.dynamicIslandTextScale(context) / 100f
+        cachedPanelStyle = Prefs.panelStyle(context)
+        cachedUseTheme = Prefs.dynamicIslandUseTheme(context)
+        cachedCameraGapDp = Prefs.dynamicIslandCameraGap(context)
+        cachedIdleHeightDp = Prefs.dynamicIslandIdleHeight(context)
+        cachedNotificationPill = Prefs.islandNotificationPill(context)
+    }
+
+    fun setScreenInteractive(interactive: Boolean) {
+        if (screenInteractive == interactive) return
+        screenInteractive = interactive
+        if (!interactive) {
+            stopLoopAnimation()
+        } else {
+            syncLoopAnimation()
+            invalidate()
+        }
+    }
+
+    fun render(newState: IslandDisplayState) {
+        refreshPrefs()
         val prevState = state
         val modeChanged = prevState.mode != newState.mode || prevState.satellite != newState.satellite
         if (modeChanged) {
@@ -517,11 +547,21 @@ class DynamicIslandView(context: Context) : View(context) {
             morphProgress = 1f
         }
 
-        val needsLoop = newState.mode == IslandMode.CHARGING ||
-            newState.mode == IslandMode.CALL ||
-            ((newState.mode == IslandMode.COMPACT_MEDIA || newState.mode == IslandMode.EXPANDED_MEDIA) && newState.playing)
-        if (needsLoop) startLoopAnimation() else stopLoopAnimation()
+        syncLoopAnimation()
         invalidate()
+    }
+
+    private fun needsLoopAnimation(s: IslandDisplayState = state): Boolean =
+        s.mode == IslandMode.CHARGING ||
+            s.mode == IslandMode.CALL ||
+            ((s.mode == IslandMode.COMPACT_MEDIA || s.mode == IslandMode.EXPANDED_MEDIA) && s.playing)
+
+    private fun syncLoopAnimation() {
+        if (screenInteractive && windowVisible && needsLoopAnimation()) {
+            startLoopAnimation()
+        } else {
+            stopLoopAnimation()
+        }
     }
 
     /** Pulso elástico breve sobre la isla al lanzar Spotlight desde ella. */
@@ -578,6 +618,12 @@ class DynamicIslandView(context: Context) : View(context) {
         loopAnimator?.cancel()
         loopAnimator = null
         pulsePhase = 0f
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = visibility == View.VISIBLE
+        syncLoopAnimation()
     }
 
     override fun onDetachedFromWindow() {
@@ -885,9 +931,9 @@ class DynamicIslandView(context: Context) : View(context) {
             return
         }
 
-        val panelStyle = Prefs.panelStyle(context)
+        val panelStyle = cachedPanelStyle
         val spec = panelStyle.visualSpec(light = false)
-        val useTheme = Prefs.dynamicIslandUseTheme(context) && state.mode != IslandMode.IDLE_PILL
+        val useTheme = cachedUseTheme && state.mode != IslandMode.IDLE_PILL
         val primaryArgb = spec.primary.toArgb()
         val secondaryArgb = spec.secondary.toArgb()
         val accentArgb = state.accentColor ?: primaryArgb
@@ -947,8 +993,8 @@ class DynamicIslandView(context: Context) : View(context) {
             satelliteRect.setEmpty()
         }
 
-        val camHalfPx = dp(Prefs.dynamicIslandCameraGap(context).toFloat()) / 2f
-        val topSafePx = dp(cameraTopSafeDp().toFloat())
+        val camHalfPx = dp(cachedCameraGapDp.toFloat()) / 2f
+        val topSafePx = dp(cameraTopSafeDp(useCached = true).toFloat())
 
         when (state.mode) {
             IslandMode.IDLE_PILL -> Unit
@@ -972,7 +1018,7 @@ class DynamicIslandView(context: Context) : View(context) {
         if (state.calibrationGuide) {
             guidePaint.strokeWidth = dp(1.4f)
             val camR = (camHalfPx * 0.68f).coerceIn(dp(6f), dp(18f))
-            val camCy = dp(Prefs.dynamicIslandIdleHeight(context).toFloat()) / 2f
+            val camCy = dp(cachedIdleHeightDp.toFloat()) / 2f
             canvas.drawCircle(pillRect.centerX(), camCy, camR, guidePaint)
             canvas.drawLine(pillRect.centerX() - dp(4f), camCy, pillRect.centerX() + dp(4f), camCy, guidePaint)
             canvas.drawLine(pillRect.centerX(), camCy - dp(4f), pillRect.centerX(), camCy + dp(4f), guidePaint)
@@ -1197,7 +1243,7 @@ class DynamicIslandView(context: Context) : View(context) {
     }
 
     private fun drawCompactNotification(canvas: Canvas, accentArgb: Int, topSafePx: Float) {
-        val compact = Prefs.islandNotificationPill(context) && !state.calibrationGuide
+        val compact = cachedNotificationPill && !state.calibrationGuide
         val cy = topSafePx + (pillRect.bottom - topSafePx) / 2f
         val iconR = dp(if (compact) 11f else 15.5f)
         val iconCx = pillRect.left + dp(14f) + iconR

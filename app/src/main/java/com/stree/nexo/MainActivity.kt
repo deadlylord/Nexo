@@ -165,17 +165,15 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra("open_settings", false)) {
             settingsRequest++
-        } else if (intent.getStringExtra("call_contact_number") == null) {
+        } else if (!hasPendingInternalCall()) {
             spotlightRequest++
         }
         window.decorView.post { consumePanelCall() }
     }
 
     private fun consumePanelCall() {
-        val number = intent.getStringExtra("call_contact_number") ?: return
-        val name = intent.getStringExtra("call_contact_name").orEmpty()
-        intent.removeExtra("call_contact_number")
-        intent.removeExtra("call_contact_name")
+        val pending = consumeInternalCall() ?: return
+        val (number, name) = pending
         if (number.isBlank()) return
         window.decorView.post {
             contactCalls.handle(com.stree.nexo.data.SearchItem(
@@ -385,5 +383,48 @@ class MainActivity : ComponentActivity() {
 
     private fun openHomeSettings() {
         runCatching { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
+    }
+
+    companion object {
+        private const val CALL_HANDOFF_TTL_MS = 5_000L
+        private val callHandoffLock = Any()
+        private var pendingCallNumber: String? = null
+        private var pendingCallName: String = ""
+        private var pendingCallExpiresAtMs: Long = 0L
+
+        /** Process-local handoff so external apps cannot trigger CALL_PHONE via exported MainActivity intents. */
+        fun stageInternalCall(number: String, name: String) {
+            synchronized(callHandoffLock) {
+                pendingCallNumber = number
+                pendingCallName = name
+                pendingCallExpiresAtMs = android.os.SystemClock.elapsedRealtime() + CALL_HANDOFF_TTL_MS
+            }
+        }
+
+        private fun hasPendingInternalCall(): Boolean = synchronized(callHandoffLock) {
+            val num = pendingCallNumber
+            if (num.isNullOrBlank() || android.os.SystemClock.elapsedRealtime() > pendingCallExpiresAtMs) {
+                pendingCallNumber = null
+                pendingCallName = ""
+                pendingCallExpiresAtMs = 0L
+                false
+            } else {
+                true
+            }
+        }
+
+        private fun consumeInternalCall(): Pair<String, String>? = synchronized(callHandoffLock) {
+            val num = pendingCallNumber
+            val name = pendingCallName
+            val expires = pendingCallExpiresAtMs
+            pendingCallNumber = null
+            pendingCallName = ""
+            pendingCallExpiresAtMs = 0L
+            if (num.isNullOrBlank() || android.os.SystemClock.elapsedRealtime() > expires) {
+                null
+            } else {
+                num to name
+            }
+        }
     }
 }

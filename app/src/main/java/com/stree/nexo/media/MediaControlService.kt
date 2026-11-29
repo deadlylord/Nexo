@@ -228,6 +228,9 @@ class MediaControlService : NotificationListenerService() {
     private var controllers = emptyList<MediaController>()
     private var lastNotifSignature: String = ""
     private var lastNotifTimestampMs: Long = 0L
+    private var lastArtCacheKey: String? = null
+    private var lastScaledArt: android.graphics.Bitmap? = null
+    private val queueArtCache = android.util.LruCache<String, android.graphics.Bitmap>(16)
     private val callback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) = publish()
         override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
@@ -255,15 +258,32 @@ class MediaControlService : NotificationListenerService() {
         mutablePlayback.value = selected?.let { controller ->
             val metadata = controller.metadata
             val pb = controller.playbackState
+            val pkg = controller.packageName.orEmpty()
+            val trackTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: "Reproducción multimedia"
+            val trackArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
             val rawArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                 ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
                 ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-            val scaledArt = rawArt?.let { bmp ->
-                runCatching {
-                    if (bmp.width > 128 || bmp.height > 128) {
-                        android.graphics.Bitmap.createScaledBitmap(bmp, 120, 120, true)
-                    } else bmp
-                }.getOrNull()
+            val scaledArt = if (rawArt != null && !rawArt.isRecycled) {
+                val artKey = "$pkg|$trackTitle|$trackArtist|${rawArt.generationId}|${System.identityHashCode(rawArt)}"
+                val cached = lastScaledArt
+                if (artKey == lastArtCacheKey && cached != null && !cached.isRecycled) {
+                    cached
+                } else {
+                    runCatching {
+                        if (rawArt.width > 128 || rawArt.height > 128) {
+                            android.graphics.Bitmap.createScaledBitmap(rawArt, 120, 120, true)
+                        } else rawArt
+                    }.getOrNull().also { bmp ->
+                        lastArtCacheKey = if (bmp != null) artKey else null
+                        lastScaledArt = bmp
+                    }
+                }
+            } else {
+                lastArtCacheKey = null
+                lastScaledArt = null
+                null
             }
             val queueItems = runCatching {
                 controller.queue.orEmpty()
@@ -271,25 +291,27 @@ class MediaControlService : NotificationListenerService() {
                     .mapNotNull { item ->
                         val desc = item?.description ?: return@mapNotNull null
                         val title = desc.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                        val iconBmp = desc.iconBitmap?.let { bmp ->
-                            runCatching {
+                        val iconBmp = desc.iconBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+                            val qKey = "${item.queueId}|$title|${bmp.generationId}|${System.identityHashCode(bmp)}"
+                            queueArtCache.get(qKey)?.takeIf { !it.isRecycled } ?: runCatching {
                                 if (bmp.width > 128 || bmp.height > 128) {
                                     android.graphics.Bitmap.createScaledBitmap(bmp, 120, 120, true)
                                 } else bmp
-                            }.getOrNull()
+                            }.getOrNull()?.also { scaled ->
+                                queueArtCache.put(qKey, scaled)
+                            }
                         }
                         QueueTrack(queueId = item.queueId, title = title, art = iconBmp)
                     }
             }.getOrDefault(emptyList())
             val shuffleActive = detectShuffleActive(pb)
             NowPlaying(
-                title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
-                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: "Reproducción multimedia",
-                artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),
+                title = trackTitle,
+                artist = trackArtist,
                 playing = pb?.state == PlaybackState.STATE_PLAYING,
                 actions = pb?.actions ?: 0L,
                 controller = controller,
-                packageName = controller.packageName.orEmpty(),
+                packageName = pkg,
                 albumArt = scaledArt,
                 durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L,
                 positionMs = pb?.position?.coerceAtLeast(0L) ?: 0L,
@@ -339,6 +361,9 @@ class MediaControlService : NotificationListenerService() {
         runCatching { manager.removeOnActiveSessionsChangedListener(sessions) }
         controllers.forEach { runCatching { it.unregisterCallback(callback) } }
         controllers = emptyList()
+        lastArtCacheKey = null
+        lastScaledArt = null
+        queueArtCache.evictAll()
         mutablePlayback.value = null
     }
 

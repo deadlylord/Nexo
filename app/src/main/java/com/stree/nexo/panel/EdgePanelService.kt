@@ -27,6 +27,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
@@ -57,6 +58,7 @@ import com.stree.nexo.data.Haptics
 import com.stree.nexo.data.LastAppNavigator
 import com.stree.nexo.data.NotificationPulse
 import com.stree.nexo.data.PanelSide
+import com.stree.nexo.data.PinnedPlaylist
 import com.stree.nexo.data.Prefs
 import com.stree.nexo.data.PreviousAppTarget
 import com.stree.nexo.data.RecentArtistMix
@@ -146,8 +148,19 @@ class EdgePanelService : Service() {
     private var lastMediaPausedKey: String? = null
     private var activeNotifKey: String? = null
     private var latestIslandNotification: NotificationPulse? = null
+    private var isScreenInteractive = true
     private var screenWasOff = false
     private var lastUnlockOpenMs = 0L
+
+    @Volatile
+    private var cachedPinnedPlaylists: List<PinnedPlaylist>? = null
+    @Volatile
+    private var cachedRecentArtistMixes: List<RecentArtistMix>? = null
+
+    private fun invalidatePlaylistCache() {
+        cachedPinnedPlaylists = null
+        cachedRecentArtistMixes = null
+    }
 
     private val autoOpenUnlockRunnable = Runnable {
         if (!Prefs.autoOpenOnUnlock(this)) return@Runnable
@@ -194,41 +207,49 @@ class EdgePanelService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    isScreenInteractive = false
                     screenWasOff = true
                     gestureHandler.removeCallbacks(autoOpenUnlockRunnable)
+                    gestureHandler.removeCallbacks(islandLiveTickRunnable)
+                    islandView?.setScreenInteractive(false)
+                    floatingBubble.setScreenInteractive(false)
                     if (Prefs.dynamicIslandHideOnLock(this@EdgePanelService)) collapseIslandExpansion()
                 }
                 Intent.ACTION_USER_PRESENT -> {
+                    isScreenInteractive = true
                     screenWasOff = false
+                    islandView?.setScreenInteractive(true)
+                    floatingBubble.setScreenInteractive(true)
                     if (Prefs.dynamicIslandHideOnLock(this@EdgePanelService)) refreshIslandIdleState()
                     scheduleAutoOpenOnUnlock()
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    isScreenInteractive = true
+                    islandView?.setScreenInteractive(true)
+                    floatingBubble.setScreenInteractive(true)
                     // En equipos sin bloqueo de pantalla Android no envía ACTION_USER_PRESENT.
                     val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
                     if (screenWasOff && !locked) {
                         screenWasOff = false
-                        if (Prefs.dynamicIslandHideOnLock(this@EdgePanelService)) refreshIslandIdleState()
                         scheduleAutoOpenOnUnlock()
                     }
+                    refreshIslandIdleState()
                 }
                 Intent.ACTION_POWER_CONNECTED -> {
                     lastPluggedState = 1
-                    showChargingIslandAlert(readBatteryPercent())
+                    val sticky = runCatching {
+                        registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    }.getOrNull()
+                    val level = sticky?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                    val scale = sticky?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
+                    val pct = if (level >= 0) (level * 100) / scale else readBatteryPercent()
+                    showChargingIslandAlert(pct)
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    lastPluggedState = 0
                 }
                 NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
                     if (islandHubExpanded) refreshIslandIdleState()
-                }
-                Intent.ACTION_BATTERY_CHANGED -> {
-                    val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-                    val prev = lastPluggedState
-                    lastPluggedState = plugged
-                    if (prev == 0 && plugged > 0) {
-                        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-                        val pct = if (level >= 0) (level * 100) / scale else readBatteryPercent()
-                        showChargingIslandAlert(pct)
-                    }
                 }
                 AudioManager.RINGER_MODE_CHANGED_ACTION,
                 "android.media.INTERNAL_RINGER_MODE_CHANGED_ACTION" -> {
@@ -310,8 +331,12 @@ class EdgePanelService : Service() {
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
         val now = System.currentTimeMillis()
         if (now - lastCopyAlertMs < 900L) return@OnPrimaryClipChangedListener
-        ClipboardHistoryStore.readSystemClipboard(applicationContext)
-        triggerCopyAlert()
+        val cm = getSystemService(ClipboardManager::class.java)
+        val clip = runCatching { cm?.primaryClip }.getOrNull()
+        if (ClipboardHistoryStore.isSensitiveClip(clip)) return@OnPrimaryClipChangedListener
+        if (ClipboardHistoryStore.readSystemClipboard(applicationContext) != null) {
+            triggerCopyAlert()
+        }
     }
 
     private val screenshotCheckRunnable = Runnable {
@@ -383,6 +408,7 @@ class EdgePanelService : Service() {
 
     private val islandLiveTickRunnable = object : Runnable {
         override fun run() {
+            if (!isScreenInteractive) return
             val view = islandView ?: return
             val mode = view.mode
             val needsFastTick = mode == IslandMode.EXPANDED_MEDIA ||
@@ -493,6 +519,7 @@ class EdgePanelService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         createNotificationChannel()
         startForegroundNotification()
+        isScreenInteractive = getSystemService(PowerManager::class.java)?.isInteractive ?: true
         currentCall = ClipboardHistoryStore.activeCall
         lastKnownRingerMode = getSystemService(AudioManager::class.java)?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
         if (Prefs.isPanelEnabled(this)) {
@@ -507,6 +534,7 @@ class EdgePanelService : Service() {
         observeMediaPlayback()
 
         setHandleVisible(!hostUiVisible && !panelUiVisible)
+        floatingBubble.setScreenInteractive(isScreenInteractive)
         floatingBubble.setSuppressed(hostUiVisible || panelUiVisible)
         floatingBubble.sync()
     }
@@ -523,6 +551,7 @@ class EdgePanelService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_REFRESH) {
+            invalidatePlaylistCache()
             addHandle()
             setupDynamicIsland()
             registerScreenshotObserver()
@@ -568,7 +597,7 @@ class EdgePanelService : Service() {
 
                 val filter = IntentFilter().apply {
                     addAction(Intent.ACTION_POWER_CONNECTED)
-                    addAction(Intent.ACTION_BATTERY_CHANGED)
+                    addAction(Intent.ACTION_POWER_DISCONNECTED)
                     addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
                     addAction("android.media.INTERNAL_RINGER_MODE_CHANGED_ACTION")
                     addAction(Intent.ACTION_USER_PRESENT)
@@ -577,7 +606,7 @@ class EdgePanelService : Service() {
                     addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    registerReceiver(systemReceiver, filter, RECEIVER_EXPORTED)
+                    registerReceiver(systemReceiver, filter, RECEIVER_NOT_EXPORTED)
                 } else {
                     registerReceiver(systemReceiver, filter)
                 }
@@ -730,6 +759,7 @@ class EdgePanelService : Service() {
 
         val view = DynamicIslandView(this).apply {
             visibility = View.GONE
+            setScreenInteractive(isScreenInteractive)
             listener = object : IslandInteractionListener {
                 override fun onTapMain(mode: IslandMode) = handleIslandMainTap(mode)
                 override fun onDoubleTap(mode: IslandMode) = handleIslandDoubleTap()
@@ -1395,18 +1425,20 @@ class EdgePanelService : Service() {
         view.render(finalState)
 
         gestureHandler.removeCallbacks(islandLiveTickRunnable)
-        when (finalState.mode) {
-            IslandMode.EXPANDED_MEDIA -> {
-                val interval = if (finalState.lyricsOpen && finalState.playing) 200L else 500L
-                gestureHandler.postDelayed(islandLiveTickRunnable, interval)
+        if (isScreenInteractive) {
+            when (finalState.mode) {
+                IslandMode.EXPANDED_MEDIA -> {
+                    val interval = if (finalState.lyricsOpen && finalState.playing) 200L else 500L
+                    gestureHandler.postDelayed(islandLiveTickRunnable, interval)
+                }
+                IslandMode.CALL, IslandMode.STOPWATCH ->
+                    gestureHandler.postDelayed(islandLiveTickRunnable, 1_000L)
+                IslandMode.EXPANDED_HUB ->
+                    if (stopwatchRunning) gestureHandler.postDelayed(islandLiveTickRunnable, 1_000L)
+                IslandMode.SILENT_TIMER ->
+                    gestureHandler.postDelayed(islandLiveTickRunnable, 30_000L)
+                else -> Unit
             }
-            IslandMode.CALL, IslandMode.STOPWATCH ->
-                gestureHandler.postDelayed(islandLiveTickRunnable, 1_000L)
-            IslandMode.EXPANDED_HUB ->
-                if (stopwatchRunning) gestureHandler.postDelayed(islandLiveTickRunnable, 1_000L)
-            IslandMode.SILENT_TIMER ->
-                gestureHandler.postDelayed(islandLiveTickRunnable, 30_000L)
-            else -> Unit
         }
     }
 
@@ -1564,6 +1596,7 @@ class EdgePanelService : Service() {
                     artPath = artPath
                 )
             )
+            cachedRecentArtistMixes = null
             if (!artPath.isNullOrBlank()) {
                 PlaylistMetadata.loadPlaylistArt(artPath)
             }
@@ -1613,8 +1646,8 @@ class EdgePanelService : Service() {
 
         val showPlaylists = expanded && calibrationMode == IslandCalibrationMode.OFF && Prefs.dynamicIslandShowPlaylists(this)
         val playlistCards: List<IslandPlaylistCard> = if (showPlaylists) {
-            val pinned = Prefs.pinnedPlaylists(this)
-            val recentMixes = Prefs.recentArtistMixes(this)
+            val pinned = cachedPinnedPlaylists ?: Prefs.pinnedPlaylists(this).also { cachedPinnedPlaylists = it }
+            val recentMixes = cachedRecentArtistMixes ?: Prefs.recentArtistMixes(this).also { cachedRecentArtistMixes = it }
             when {
                 pinned.isNotEmpty() -> {
                     val missingArtPaths = pinned.mapNotNull { item ->
@@ -3024,6 +3057,7 @@ class EdgePanelService : Service() {
         fun refreshIslandLive() {
             instance?.let { service ->
                 service.gestureHandler.post {
+                    service.invalidatePlaylistCache()
                     service.refreshIslandIdleState()
                 }
             }

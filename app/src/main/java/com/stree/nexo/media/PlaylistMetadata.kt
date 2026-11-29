@@ -16,8 +16,10 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.UUID
 
 object PlaylistMetadata {
@@ -60,13 +62,17 @@ object PlaylistMetadata {
                 }
             }
         }
-        return if (trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            trimmed
-        } else {
-            "https://$trimmed"
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower.startsWith("http://open.spotify.com") || lower.startsWith("http://music.youtube.com")) {
+            return "https://" + trimmed.substring("http://".length)
         }
+        if (lower.startsWith("https://")) {
+            return trimmed
+        }
+        if (lower.startsWith("http://") || "://" in trimmed) {
+            return ""
+        }
+        return "https://$trimmed"
     }
 
     suspend fun fetchPlaylistMetadata(
@@ -198,15 +204,88 @@ object PlaylistMetadata {
         }.getOrDefault(false)
     }
 
-    private fun httpGetText(urlString: String, maxBytes: Int): String? {
-        val conn = (URL(urlString).openConnection() as? HttpURLConnection) ?: return null
-        return try {
+    private val ipv4LiteralRegex = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+
+    private fun isSafePublicHttpsUrl(url: URL): Boolean {
+        if (!url.protocol.equals("https", ignoreCase = true)) return false
+        val host = url.host?.trim()?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return false
+        if (host.isEmpty()) return false
+        if (host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
+            return false
+        }
+        // Reject literal IPv4/IPv6 hosts to prevent direct internal/metadata IP access.
+        if (ipv4LiteralRegex.matches(host) || ':' in host || '[' in host || ']' in host) {
+            return false
+        }
+        val addresses = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return false
+        if (addresses.isEmpty()) return false
+        for (addr in addresses) {
+            if (addr.isLoopbackAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress ||
+                addr.isMulticastAddress
+            ) {
+                return false
+            }
+            val bytes = addr.address
+            // Reject RFC 6598 CGNAT (100.64.0.0/10) and IPv6 ULA (fc00::/7)
+            if (bytes.size == 4) {
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                if (b0 == 100 && (b1 and 0xC0) == 64) return false
+                if (b0 == 0) return false
+            } else if (bytes.size == 16) {
+                val b0 = bytes[0].toInt() and 0xFF
+                if ((b0 and 0xFE) == 0xFC) return false
+            }
+        }
+        return true
+    }
+
+    private fun openSafeConnection(
+        urlString: String,
+        acceptHeader: String? = null,
+        maxRedirects: Int = 2
+    ): HttpURLConnection? {
+        var current = urlString
+        for (hop in 0..maxRedirects) {
+            val url = runCatching { URL(current) }.getOrNull() ?: return null
+            if (!isSafePublicHttpsUrl(url)) return null
+            val conn = (url.openConnection() as? HttpURLConnection) ?: return null
             conn.connectTimeout = TIMEOUT_MS
             conn.readTimeout = TIMEOUT_MS
-            conn.instanceFollowRedirects = true
+            conn.instanceFollowRedirects = false
             conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) Nexo/1.0")
-            conn.setRequestProperty("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
-            if (conn.responseCode !in 200..299) return null
+            if (acceptHeader != null) {
+                conn.setRequestProperty("Accept", acceptHeader)
+            }
+            val code = runCatching { conn.responseCode }.getOrElse {
+                conn.disconnect()
+                return null
+            }
+            if (code in 300..399) {
+                val location = conn.getHeaderField("Location")?.trim()
+                conn.disconnect()
+                if (location.isNullOrEmpty() || hop == maxRedirects) return null
+                current = runCatching { URL(url, location).toString() }.getOrNull() ?: return null
+                continue
+            }
+            if (code in 200..299) {
+                return conn
+            }
+            conn.disconnect()
+            return null
+        }
+        return null
+    }
+
+    private fun httpGetText(urlString: String, maxBytes: Int): String? {
+        val conn = openSafeConnection(
+            urlString = urlString,
+            acceptHeader = "text/html,application/json;q=0.9,*/*;q=0.8"
+        ) ?: return null
+        return try {
             conn.inputStream.use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(4096)
@@ -225,13 +304,8 @@ object PlaylistMetadata {
     }
 
     private fun downloadAndSaveArt(context: Context, id: String, imageUrl: String): String? {
-        val conn = (URL(imageUrl).openConnection() as? HttpURLConnection) ?: return null
+        val conn = openSafeConnection(urlString = imageUrl) ?: return null
         val bytes = try {
-            conn.connectTimeout = TIMEOUT_MS
-            conn.readTimeout = TIMEOUT_MS
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) Nexo/1.0")
-            if (conn.responseCode !in 200..299) return null
             conn.inputStream.use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(4096)

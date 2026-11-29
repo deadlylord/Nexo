@@ -37,6 +37,12 @@ import com.stree.nexo.data.UsageStore
 import com.stree.nexo.panel.SplitScreenService
 import com.stree.nexo.search.ItemLauncher
 import com.stree.nexo.ui.theme.visualSpec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 
 /**
@@ -74,8 +80,13 @@ class FloatingAppBubbleController(
     private var snapAnimator: ValueAnimator? = null
     private var suppressed = false
 
-    // Vigilante ligero de ventanas flotantes abiertas (detecta minimizar nativo "—")
+    // Vigilante ligero de ventanas flotantes abiertas (solo respaldo cuando AccessibilityService no corre)
+    private val watcherScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var watcherJob: Job? = null
+    private val watcherInFlight = AtomicBoolean(false)
     private var watcherRunning = false
+    private var screenInteractive: Boolean =
+        context.getSystemService(PowerManager::class.java)?.isInteractive ?: true
     private var wasScreenOff = false
     private var screenWakeGraceUntilMs = 0L
 
@@ -84,11 +95,29 @@ class FloatingAppBubbleController(
 
     private val activeWatcherRunnable = object : Runnable {
         override fun run() {
-            if (!watcherRunning) return
+            if (!watcherRunning || !screenInteractive || SplitScreenService.isRunning()) {
+                stopActiveWindowWatcher()
+                return
+            }
             checkActiveWindowsForNativeMinimize()
             if (watcherRunning) {
                 handler.postDelayed(this, WATCHER_POLL_MS)
             }
+        }
+    }
+
+    fun setScreenInteractive(interactive: Boolean) {
+        if (screenInteractive == interactive) return
+        screenInteractive = interactive
+        if (!interactive) {
+            wasScreenOff = true
+            stopActiveWindowWatcher()
+        } else {
+            if (wasScreenOff) {
+                wasScreenOff = false
+                screenWakeGraceUntilMs = System.currentTimeMillis() + 1_500L
+            }
+            sync()
         }
     }
 
@@ -107,11 +136,12 @@ class FloatingAppBubbleController(
 
         val activeEntries = entries.filter { !it.minimized }
         val minimizedEntries = entries.filter { it.minimized }
+        val accessibilityRunning = SplitScreenService.isRunning()
         val hasUsageAccess = usageStore.hasUsageAccess()
-        val canDetectMinimize = SplitScreenService.isRunning() || hasUsageAccess
+        val canDetectMinimize = accessibilityRunning || hasUsageAccess
 
-        // Vigila ventanas flotantes activas para convertirlas en burbuja al pulsar "—" nativo
-        if (activeEntries.isNotEmpty() && hasUsageAccess) {
+        // Cuando AccessibilityService está activo, los eventos de ventana ya detectan minimizar sin polling.
+        if (activeEntries.isNotEmpty() && hasUsageAccess && !accessibilityRunning && screenInteractive) {
             startActiveWindowWatcher()
         } else {
             stopActiveWindowWatcher()
@@ -166,92 +196,105 @@ class FloatingAppBubbleController(
     private fun stopActiveWindowWatcher() {
         watcherRunning = false
         handler.removeCallbacks(activeWatcherRunnable)
+        watcherJob?.cancel()
+        watcherJob = null
+        watcherInFlight.set(false)
     }
 
     /**
-     * Consulta eventos de ciclo de vida recientes para detectar cuando una ventana flotante
-     * pasa a segundo plano / oculta (p. ej. al pulsar "—" en la barra nativa de Android/One UI).
+     * Consulta eventos de ciclo de vida recientes en segundo plano (Dispatchers.IO) para detectar
+     * cuando una ventana flotante pasa a segundo plano cuando AccessibilityService no está activo.
      */
     private fun checkActiveWindowsForNativeMinimize() {
+        if (!screenInteractive || SplitScreenService.isRunning()) {
+            stopActiveWindowWatcher()
+            return
+        }
         val activeEntries = FloatingWindowRegistry.entries.value.filter { !it.minimized }
         if (activeEntries.isEmpty() || suppressed) {
             stopActiveWindowWatcher()
             return
         }
-        val pm = context.getSystemService(PowerManager::class.java)
-        val interactive = pm?.isInteractive ?: true
         val now = System.currentTimeMillis()
-        if (!interactive) {
-            wasScreenOff = true
-            return
-        }
-        if (wasScreenOff) {
-            wasScreenOff = false
-            screenWakeGraceUntilMs = now + 1_500L
-            return
-        }
         if (now < screenWakeGraceUntilMs) return
         if (!usageStore.hasUsageAccess()) {
             stopActiveWindowWatcher()
             return
         }
+        if (!watcherInFlight.compareAndSet(false, true)) return
 
-        val usm = context.getSystemService(UsageStatsManager::class.java) ?: return
-        val oldestActiveMs = activeEntries.minOf { it.lastActiveMs }
-        val queryStart = maxOf(oldestActiveMs - 400L, now - 15_000L)
-        val events = runCatching { usm.queryEvents(queryStart, now) }.getOrNull() ?: return
+        watcherJob = watcherScope.launch {
+            try {
+                val usm = context.getSystemService(UsageStatsManager::class.java) ?: return@launch
+                val oldestActiveMs = activeEntries.minOf { it.lastActiveMs }
+                val queryStart = maxOf(oldestActiveMs - 400L, now - 15_000L)
+                val events = runCatching { usm.queryEvents(queryStart, now) }.getOrNull() ?: return@launch
 
-        val activePkgs = activeEntries.mapTo(mutableSetOf()) { it.packageName }
-        val lastResumed = mutableMapOf<String, Long>()
-        val lastStopped = mutableMapOf<String, Long>()
-        val lastPaused = mutableMapOf<String, Long>()
+                val activePkgs = activeEntries.mapTo(mutableSetOf()) { it.packageName }
+                val lastResumed = mutableMapOf<String, Long>()
+                val lastStopped = mutableMapOf<String, Long>()
+                val lastPaused = mutableMapOf<String, Long>()
 
-        val resumedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            UsageEvents.Event.ACTIVITY_RESUMED
-        } else {
-            1
-        }
-        val pausedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            UsageEvents.Event.ACTIVITY_PAUSED
-        } else {
-            2
-        }
-        val stoppedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            UsageEvents.Event.ACTIVITY_STOPPED
-        } else {
-            -1
-        }
+                val resumedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    UsageEvents.Event.ACTIVITY_RESUMED
+                } else {
+                    1
+                }
+                val pausedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    UsageEvents.Event.ACTIVITY_PAUSED
+                } else {
+                    2
+                }
+                val stoppedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    UsageEvents.Event.ACTIVITY_STOPPED
+                } else {
+                    -1
+                }
 
-        val event = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val pkg = event.packageName ?: continue
-            if (pkg !in activePkgs) continue
-            val ts = event.timeStamp
-            when (event.eventType) {
-                resumedType -> if (ts >= (lastResumed[pkg] ?: 0L)) lastResumed[pkg] = ts
-                pausedType -> if (ts >= (lastPaused[pkg] ?: 0L)) lastPaused[pkg] = ts
-                stoppedType -> if (stoppedType != -1 && ts >= (lastStopped[pkg] ?: 0L)) lastStopped[pkg] = ts
-            }
-        }
+                val event = UsageEvents.Event()
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(event)
+                    val pkg = event.packageName ?: continue
+                    if (pkg !in activePkgs) continue
+                    val ts = event.timeStamp
+                    when (event.eventType) {
+                        resumedType -> if (ts >= (lastResumed[pkg] ?: 0L)) lastResumed[pkg] = ts
+                        pausedType -> if (ts >= (lastPaused[pkg] ?: 0L)) lastPaused[pkg] = ts
+                        stoppedType -> if (stoppedType != -1 && ts >= (lastStopped[pkg] ?: 0L)) lastStopped[pkg] = ts
+                    }
+                }
 
-        for (entry in activeEntries) {
-            if (now - entry.lastActiveMs < LAUNCH_GRACE_MS) continue
-            val pkg = entry.packageName
-            val resumedTs = lastResumed[pkg] ?: 0L
-            val minimizedDetected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val stoppedTs = lastStopped[pkg] ?: 0L
-                stoppedTs >= entry.lastActiveMs &&
-                    stoppedTs >= resumedTs &&
-                    (now - stoppedTs) >= STOP_CONFIRM_MS
-            } else {
-                val pausedTs = lastPaused[pkg] ?: 0L
-                pausedTs >= entry.lastActiveMs &&
-                    pausedTs >= resumedTs &&
-                    (now - pausedTs) >= STOP_CONFIRM_MS
-            }
-            if (minimizedDetected) {
-                FloatingWindowRegistry.markMinimized(context, pkg)
+                val newlyMinimized = mutableListOf<String>()
+                for (entry in activeEntries) {
+                    if (now - entry.lastActiveMs < LAUNCH_GRACE_MS) continue
+                    val pkg = entry.packageName
+                    val resumedTs = lastResumed[pkg] ?: 0L
+                    val minimizedDetected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val stoppedTs = lastStopped[pkg] ?: 0L
+                        stoppedTs >= entry.lastActiveMs &&
+                            stoppedTs >= resumedTs &&
+                            (now - stoppedTs) >= STOP_CONFIRM_MS
+                    } else {
+                        val pausedTs = lastPaused[pkg] ?: 0L
+                        pausedTs >= entry.lastActiveMs &&
+                            pausedTs >= resumedTs &&
+                            (now - pausedTs) >= STOP_CONFIRM_MS
+                    }
+                    if (minimizedDetected) {
+                        newlyMinimized += pkg
+                    }
+                }
+
+                if (newlyMinimized.isNotEmpty()) {
+                    handler.post {
+                        if (!screenInteractive || suppressed) return@post
+                        newlyMinimized.forEach { pkg ->
+                            FloatingWindowRegistry.markMinimized(context, pkg)
+                        }
+                    }
+                }
+            } finally {
+                watcherInFlight.set(false)
             }
         }
     }
@@ -743,7 +786,7 @@ class FloatingAppBubbleController(
     }
 
     companion object {
-        private const val WATCHER_POLL_MS = 450L
+        private const val WATCHER_POLL_MS = 1_500L
         private const val LAUNCH_GRACE_MS = 1_000L
         private const val STOP_CONFIRM_MS = 400L
         private const val DOUBLE_TAP_TIMEOUT_MS = 260L
