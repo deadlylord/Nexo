@@ -141,13 +141,15 @@ class SplitScreenService : AccessibilityService() {
         for (entry in activeEntries) {
             val pkg = entry.packageName
             val boundId = observedWindowIds[pkg]
+            val canUseSingleFallback = activeEntries.size == 1 &&
+                (eventPkg == null || eventPkg == pkg || lastForegroundPackage == pkg)
             val match = freeform.firstOrNull { boundId != null && it.id == boundId && it.id !in usedWindowIds }
                 ?: freeform.firstOrNull {
                     it.id !in usedWindowIds &&
                         it.title.isNotBlank() &&
                         it.title.contains(entry.label, ignoreCase = true)
                 }
-                ?: if (activeEntries.size == 1) {
+                ?: if (canUseSingleFallback) {
                     freeform.firstOrNull { it.id !in usedWindowIds && it.isFocused }
                         ?: freeform.firstOrNull { it.id !in usedWindowIds }
                 } else {
@@ -185,9 +187,9 @@ class SplitScreenService : AccessibilityService() {
             // Ignorar transiciones internas de Nexo o lanzamientos todavía en curso
             if (eventPkg == packageName) continue
             val wasObserved = pkg in observedOpenPkgs
-            if (!wasObserved && now - entry.lastActiveMs < 1_400L) continue
+            if (!wasObserved && now - entry.lastActiveMs < 1_800L) continue
 
-            scheduleMinimizeConfirmation(pkg)
+            scheduleCloseConfirmation(pkg)
         }
     }
 
@@ -195,7 +197,12 @@ class SplitScreenService : AccessibilityService() {
         pendingMinimizeChecks.remove(pkg)?.let { floatingWindowHandler.removeCallbacks(it) }
     }
 
-    private fun scheduleMinimizeConfirmation(pkg: String) {
+    /**
+     * Cuando una ventana flotante desaparece de pantalla (cerrada con ✕ nativa o maximizada),
+     * se elimina del registro en lugar de convertirla automáticamente en burbuja minimizada.
+     * Minimizar queda reservado exclusivamente a acciones explícitas del usuario.
+     */
+    private fun scheduleCloseConfirmation(pkg: String) {
         if (pkg in pendingMinimizeChecks) return
         val check = Runnable {
             pendingMinimizeChecks.remove(pkg)
@@ -203,23 +210,19 @@ class SplitScreenService : AccessibilityService() {
                 .firstOrNull { it.packageName == pkg && !it.minimized } ?: return@Runnable
             val appWindows = snapshotAppWindows()
             val freeform = appWindows.filter { it.isFreeform }
-            val fullscreen = appWindows.filter { !it.isFreeform }
             val boundId = observedWindowIds[pkg]
+            val singleActiveMatchesForeground = com.stree.nexo.floating.FloatingWindowRegistry.entries.value
+                .count { e -> !e.minimized } == 1 && lastForegroundPackage == pkg
             val stillFreeform = freeform.any {
                 (boundId != null && it.id == boundId) ||
                     (it.title.isNotBlank() && it.title.contains(entry.label, ignoreCase = true)) ||
-                    (com.stree.nexo.floating.FloatingWindowRegistry.entries.value.count { e -> !e.minimized } == 1)
+                    singleActiveMatchesForeground
             }
             if (stillFreeform) return@Runnable
-            val nowFullscreen = fullscreen.any {
-                (it.title.isNotBlank() && it.title.contains(entry.label, ignoreCase = true)) ||
-                    (it.isFocused && lastForegroundPackage == pkg)
-            }
-            if (nowFullscreen) return@Runnable
 
             observedOpenPkgs.remove(pkg)
             observedWindowIds.remove(pkg)
-            com.stree.nexo.floating.FloatingWindowRegistry.markMinimized(applicationContext, pkg)
+            com.stree.nexo.floating.FloatingWindowRegistry.remove(applicationContext, pkg)
         }
         pendingMinimizeChecks[pkg] = check
         floatingWindowHandler.postDelayed(check, 260L)

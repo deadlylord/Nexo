@@ -186,8 +186,13 @@ class FloatingWindowMenuActivity : ComponentActivity() {
                                     dismiss()
                                 },
                                 onRemoveApp = { pkg ->
-                                    FloatingWindowRegistry.closeAppDefinitively(this@FloatingWindowMenuActivity, pkg)
-                                    if (FloatingWindowRegistry.entries.value.isEmpty()) {
+                                    val willBeEmpty = FloatingWindowRegistry.entries.value.none { it.packageName != pkg }
+                                    FloatingWindowRegistry.closeAppDefinitively(
+                                        context = this@FloatingWindowMenuActivity,
+                                        packageName = pkg,
+                                        returnToBackground = willBeEmpty
+                                    )
+                                    if (willBeEmpty) {
                                         dismiss()
                                     }
                                 },

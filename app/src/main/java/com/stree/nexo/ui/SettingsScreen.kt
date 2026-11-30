@@ -2557,6 +2557,52 @@ private fun IslandNotificationSettings() {
     var showAppRules by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
 
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.TouchApp,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Cómo usar las notificaciones",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = "• Deslizar de lado o hacia arriba: cierra la notificación.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "• Tocar: abre la app en ventana flotante.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "• Mantener pulsado: expande para leer el mensaje completo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
     Column(Modifier.padding(horizontal = 16.dp)) {
         LabeledSlider(
             label = "Duración del aviso",
@@ -2570,8 +2616,8 @@ private fun IslandNotificationSettings() {
         )
     }
     SwitchRow(
-        title = "Aviso en píldora",
-        subtitle = "Muestra la app en una cápsula. Mantén pulsado para leer el aviso.",
+        title = "Aviso en píldora compacta",
+        subtitle = "Muestra remitente y vista previa breve en cápsula más compacta",
         checked = pill,
         onCheckedChange = {
             pill = it

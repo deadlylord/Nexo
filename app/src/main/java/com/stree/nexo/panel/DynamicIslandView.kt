@@ -140,6 +140,7 @@ interface IslandInteractionListener {
     fun onLongPress(mode: IslandMode)
     fun onSwipeDown(mode: IslandMode)
     fun onSwipeUpDismiss()
+    fun onSwipeHorizontalDismiss()
     fun onTapSatellite(satellite: IslandSatellite)
     fun onMediaPrev()
     fun onMediaPlayPause()
@@ -215,10 +216,13 @@ class DynamicIslandView(context: Context) : View(context) {
     private var downX = 0f
     private var downY = 0f
     private var gestureHandled = false
+    private var movedEnough = false
     private var swipedUp = false
     private var swipedDown = false
     private var swipedLeft = false
     private var swipedRight = false
+    private var swipedDismiss = false
+    private var swipeTranslateX = 0f
     private var isSeeking = false
     private var seekPreviewFraction = 0f
     private var pendingSingleTap: Runnable? = null
@@ -226,7 +230,7 @@ class DynamicIslandView(context: Context) : View(context) {
     val isUserSeeking: Boolean get() = isSeeking
 
     private val longPressRunnable = Runnable {
-        if (!gestureHandled && !swipedUp && !swipedDown && !swipedLeft && !swipedRight && !isSeeking && !isSecondTap && !isDraggingPlaylist) {
+        if (!gestureHandled && !movedEnough && !swipedUp && !swipedDown && !swipedLeft && !swipedRight && !swipedDismiss && !isSeeking && !isSecondTap && !isDraggingPlaylist) {
             gestureHandled = true
             cancelPendingSingleTap()
             animate().scaleX(1f).scaleY(1f).setDuration(90).start()
@@ -259,7 +263,10 @@ class DynamicIslandView(context: Context) : View(context) {
     private val seekBarRect = RectF()
     private val seekBarHitRect = RectF()
     private val notifFloatBtnRect = RectF()
+    private val notifDismissBtnRect = RectF()
     private val notifActionRects = Array(2) { RectF() }
+    private var notifPreviewLayoutKey: List<Any>? = null
+    private var notifPreviewLayout: StaticLayout? = null
     private val hubTileRects = Array(6) { RectF() }
     private var backgroundAlpha = 255
     private var textScale = 1f
@@ -293,6 +300,10 @@ class DynamicIslandView(context: Context) : View(context) {
     }
     private val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(190, 224, 228, 238)
+        typeface = Typeface.DEFAULT
+    }
+    private val notifPreviewPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(232, 238, 242, 248)
         typeface = Typeface.DEFAULT
     }
     private val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -387,9 +398,9 @@ class DynamicIslandView(context: Context) : View(context) {
             IslandMode.CLIPBOARD -> (expW * 0.74f).toInt().coerceIn(210, 300)
             IslandMode.SCREENSHOT -> (expW * 0.76f).toInt().coerceIn(216, 304)
             IslandMode.NOTIFICATION -> if (Prefs.islandNotificationPill(context) && !calibrationGuide) {
-                (camGap + 156).coerceIn(174, 266)
+                (expW * 0.80f).toInt().coerceIn(220, 310)
             } else {
-                (expW * 0.90f).toInt().coerceIn(248, 356)
+                (expW * 0.92f).toInt().coerceIn(256, 360)
             }
             IslandMode.EXPANDED_MEDIA -> expW
             IslandMode.EXPANDED_NOTIFICATION -> expW
@@ -433,8 +444,8 @@ class DynamicIslandView(context: Context) : View(context) {
             IslandMode.BLUETOOTH,
             IslandMode.CLIPBOARD,
             IslandMode.SCREENSHOT -> topSafe + 40
-            IslandMode.NOTIFICATION -> topSafe + if (Prefs.islandNotificationPill(context) && !calibrationGuide) 32 else 48
-            IslandMode.EXPANDED_NOTIFICATION -> topSafe + (expH - 18).coerceAtLeast(108)
+            IslandMode.NOTIFICATION -> topSafe + if (Prefs.islandNotificationPill(context) && !calibrationGuide) 48 else 54
+            IslandMode.EXPANDED_NOTIFICATION -> topSafe + maxOf(expH + 20, 162)
             IslandMode.EXPANDED_HUB -> topSafe + (expH - 12).coerceAtLeast(116)
             IslandMode.EXPANDED_MEDIA -> topSafe + expH + mediaFooterHeightDp(
                 lyricsAvailable = lyricsAvailable,
@@ -491,6 +502,10 @@ class DynamicIslandView(context: Context) : View(context) {
             isDraggingPlaylist = false
             playlistDidDrag = false
             playlistScrollX = 0f
+            movedEnough = false
+            swipedDismiss = false
+            swipeTranslateX = 0f
+            alpha = 1f
         }
         if (prevState.lyricsAvailable != newState.lyricsAvailable) {
             importantForAccessibility = if (newState.lyricsAvailable) {
@@ -587,6 +602,10 @@ class DynamicIslandView(context: Context) : View(context) {
         isSeeking = false
         isDraggingPlaylist = false
         playlistDidDrag = false
+        movedEnough = false
+        swipedDismiss = false
+        swipeTranslateX = 0f
+        alpha = 1f
         touchHandler.removeCallbacks(longPressRunnable)
         stopLoopAnimation()
         morphAnimator?.cancel()
@@ -647,6 +666,13 @@ class DynamicIslandView(context: Context) : View(context) {
             mode != IslandMode.EXPANDED_NOTIFICATION &&
             mode != IslandMode.HIDDEN
 
+    private fun supportsHorizontalDismiss(mode: IslandMode = state.mode): Boolean =
+        mode == IslandMode.NOTIFICATION ||
+            mode == IslandMode.EXPANDED_NOTIFICATION ||
+            mode == IslandMode.CLIPBOARD ||
+            mode == IslandMode.SCREENSHOT ||
+            mode == IslandMode.BLUETOOTH
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (state.mode == IslandMode.HIDDEN) return false
         when (event.actionMasked) {
@@ -654,10 +680,14 @@ class DynamicIslandView(context: Context) : View(context) {
                 downX = event.x
                 downY = event.y
                 gestureHandled = false
+                movedEnough = false
                 swipedUp = false
                 swipedDown = false
                 swipedLeft = false
                 swipedRight = false
+                swipedDismiss = false
+                swipeTranslateX = 0f
+                alpha = 1f
                 isSeeking = state.mode == IslandMode.EXPANDED_MEDIA &&
                     state.mediaDurationMs > 0L &&
                     seekBarHitRect.contains(event.x, event.y)
@@ -719,6 +749,22 @@ class DynamicIslandView(context: Context) : View(context) {
                     cancelPendingSingleTap()
                     isSecondTap = false
                 }
+                if (abs(dx) > dp(14f) || abs(dy) > dp(14f)) {
+                    movedEnough = true
+                }
+                if (supportsHorizontalDismiss(state.mode)) {
+                    if (abs(dx) > dp(8f) && abs(dx) > abs(dy)) {
+                        swipeTranslateX = dx.coerceIn(-dp(96f), dp(96f))
+                        alpha = (1f - (abs(swipeTranslateX) / dp(130f)).coerceIn(0f, 0.55f))
+                        invalidate()
+                    }
+                    if (abs(dx) > dp(24f) && abs(dx) > abs(dy) * 1.15f) {
+                        swipedDismiss = true
+                        touchHandler.removeCallbacks(longPressRunnable)
+                        cancelPendingSingleTap()
+                        isSecondTap = false
+                    }
+                }
                 if (dy < -dp(18f) && abs(dy) > abs(dx)) swipedUp = true
                 if (dy > dp(18f) && abs(dy) > abs(dx)) swipedDown = true
                 if (state.mode == IslandMode.COMPACT_MEDIA && abs(dx) > dp(24f) && abs(dx) > abs(dy) * 1.25f) {
@@ -729,6 +775,12 @@ class DynamicIslandView(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 touchHandler.removeCallbacks(longPressRunnable)
                 animate().scaleX(1f).scaleY(1f).setDuration(105).start()
+                val finalDx = event.x - downX
+                val finalDy = event.y - downY
+                val hadHorizontalOffset = swipeTranslateX != 0f
+                swipeTranslateX = 0f
+                alpha = 1f
+                if (hadHorizontalOffset) invalidate()
                 if (isSeeking) {
                     val target = computeSeekFraction(event.x)
                     isSeeking = false
@@ -750,6 +802,14 @@ class DynamicIslandView(context: Context) : View(context) {
                     isSecondTap = false
                     return true
                 }
+                if (supportsHorizontalDismiss(state.mode) &&
+                    (swipedDismiss || (abs(finalDx) > dp(34f) && abs(finalDx) > abs(finalDy) * 1.1f))
+                ) {
+                    isSecondTap = false
+                    swipedDismiss = false
+                    listener?.onSwipeHorizontalDismiss()
+                    return true
+                }
                 if (swipedUp) {
                     isSecondTap = false
                     listener?.onSwipeUpDismiss()
@@ -763,6 +823,10 @@ class DynamicIslandView(context: Context) : View(context) {
                 if (swipedLeft || swipedRight) {
                     isSecondTap = false
                     listener?.onMediaSwipeSkip(next = swipedLeft)
+                    return true
+                }
+                if (movedEnough || abs(finalDx) > dp(14f) || abs(finalDy) > dp(14f)) {
+                    isSecondTap = false
                     return true
                 }
                 if (isSecondTap) {
@@ -789,6 +853,10 @@ class DynamicIslandView(context: Context) : View(context) {
                 isSecondTap = false
                 isDraggingPlaylist = false
                 playlistDidDrag = false
+                movedEnough = false
+                swipedDismiss = false
+                swipeTranslateX = 0f
+                alpha = 1f
                 listener?.onOutsideTouch()
                 return true
             }
@@ -799,6 +867,10 @@ class DynamicIslandView(context: Context) : View(context) {
                 isSeeking = false
                 isDraggingPlaylist = false
                 playlistDidDrag = false
+                movedEnough = false
+                swipedDismiss = false
+                swipeTranslateX = 0f
+                alpha = 1f
                 animate().scaleX(1f).scaleY(1f).setDuration(105).start()
                 invalidate()
                 return true
@@ -885,6 +957,7 @@ class DynamicIslandView(context: Context) : View(context) {
                 }
             }
             IslandMode.EXPANDED_NOTIFICATION -> when {
+                notifDismissBtnRect.contains(x, y) -> listener?.onSwipeHorizontalDismiss()
                 notifFloatBtnRect.contains(x, y) -> listener?.onNotificationOpenFloating()
                 state.notificationActionLabels.isNotEmpty() && notifActionRects[0].contains(x, y) ->
                     listener?.onNotificationQuickAction(0)
@@ -949,7 +1022,8 @@ class DynamicIslandView(context: Context) : View(context) {
         val drawH = (height * (0.86f + 0.14f * scale) * launchPulseScaleY).coerceAtMost(height.toFloat())
 
         val totalRowW = if (showSat) drawW + satGap + satDiameter else drawW
-        val startX = (width - totalRowW) / 2f
+        val dragOffsetX = if (supportsHorizontalDismiss(state.mode)) swipeTranslateX * 0.34f else 0f
+        val startX = (width - totalRowW) / 2f + dragOffsetX
         val top = 0f
 
         pillRect.set(startX, top, startX + drawW, top + drawH)
@@ -1245,8 +1319,8 @@ class DynamicIslandView(context: Context) : View(context) {
     private fun drawCompactNotification(canvas: Canvas, accentArgb: Int, topSafePx: Float) {
         val compact = cachedNotificationPill && !state.calibrationGuide
         val cy = topSafePx + (pillRect.bottom - topSafePx) / 2f
-        val iconR = dp(if (compact) 11f else 15.5f)
-        val iconCx = pillRect.left + dp(14f) + iconR
+        val iconR = dp(if (compact) 13f else 15.5f)
+        val iconCx = pillRect.left + dp(13f) + iconR
         val bmp = state.icon
         if (bmp != null) {
             drawCircularBitmap(canvas, bmp, iconCx, cy, iconR)
@@ -1255,16 +1329,16 @@ class DynamicIslandView(context: Context) : View(context) {
             canvas.drawCircle(iconCx, cy, iconR, chipPaint)
         }
 
-        val pipR = dp(13f)
-        val pipCx = pillRect.right - dp(14f) - pipR
+        val pipR = dp(if (compact) 11.5f else 13f)
+        val pipCx = pillRect.right - dp(13f) - pipR
         chipPaint.color = Color.argb(28, 255, 255, 255)
         canvas.drawCircle(pipCx, cy, pipR, chipPaint)
-        drawFloatingWindowGlyph(canvas, pipCx, cy, dp(6.5f), accentArgb)
+        drawFloatingWindowGlyph(canvas, pipCx, cy, dp(if (compact) 5.8f else 6.5f), accentArgb)
 
-        val textLeft = iconCx + iconR + dp(10f)
+        val textLeft = iconCx + iconR + dp(9f)
         val textMaxW = (pipCx - pipR - dp(8f) - textLeft).coerceAtLeast(dp(40f))
 
-        titlePaint.textSize = dp(12.5f) * textScale
+        titlePaint.textSize = dp(if (compact) 11.8f else 12.6f) * textScale
         titlePaint.color = Color.WHITE
         val topLine = TextUtils.ellipsize(
             state.title.ifBlank { "Notificación" },
@@ -1272,19 +1346,20 @@ class DynamicIslandView(context: Context) : View(context) {
             textMaxW,
             TextUtils.TruncateAt.END
         ).toString()
-        val baseline = if (compact) cy - (titlePaint.descent() + titlePaint.ascent()) / 2f else cy - dp(2.5f)
-        canvas.drawText(topLine, textLeft, baseline, titlePaint)
-        if (compact) return
+        canvas.drawText(topLine, textLeft, cy - dp(if (compact) 2.5f else 3f), titlePaint)
 
-        subtitlePaint.textSize = dp(11f) * textScale
-        subtitlePaint.color = Color.argb(185, 214, 222, 236)
+        subtitlePaint.textSize = dp(if (compact) 10.6f else 11.3f) * textScale
+        subtitlePaint.color = Color.argb(205, 224, 230, 242)
+        val bodySource = state.subtitle.ifBlank { state.preview }
+            .replace('\n', ' ')
+            .ifBlank { "Toca: flotante · Sostén: leer" }
         val bottomLine = TextUtils.ellipsize(
-            state.subtitle.ifBlank { "Toca: flotante · Sostén: leer" },
+            bodySource,
             subtitlePaint,
             textMaxW,
             TextUtils.TruncateAt.END
         ).toString()
-        canvas.drawText(bottomLine, textLeft, cy + dp(12.5f), subtitlePaint)
+        canvas.drawText(bottomLine, textLeft, cy + dp(if (compact) 11f else 12f), subtitlePaint)
     }
 
     private fun drawExpandedMedia(canvas: Canvas, primaryArgb: Int, secondaryArgb: Int, topSafePx: Float) {
@@ -1788,9 +1863,9 @@ class DynamicIslandView(context: Context) : View(context) {
 
     private fun drawExpandedNotification(canvas: Canvas, primaryArgb: Int, accentArgb: Int, topSafePx: Float) {
         val padH = dp(16f)
-        val iconR = dp(17f)
+        val iconR = dp(16f)
         val iconCx = pillRect.left + padH + iconR
-        val iconCy = topSafePx + dp(6f) + iconR
+        val iconCy = topSafePx + dp(5f) + iconR
 
         val bmp = state.icon
         if (bmp != null) {
@@ -1800,7 +1875,7 @@ class DynamicIslandView(context: Context) : View(context) {
             canvas.drawCircle(iconCx, iconCy, iconR, chipPaint)
         }
 
-        val textLeft = iconCx + iconR + dp(11f)
+        val textLeft = iconCx + iconR + dp(10f)
         val textMaxW = (pillRect.right - padH - textLeft).coerceAtLeast(dp(60f))
 
         titlePaint.textSize = dp(13.2f) * textScale
@@ -1811,41 +1886,65 @@ class DynamicIslandView(context: Context) : View(context) {
             textMaxW,
             TextUtils.TruncateAt.END
         ).toString()
-        canvas.drawText(header, textLeft, iconCy - dp(3f), titlePaint)
+        val hasSub = state.subtitle.isNotBlank()
+        val headerBase = if (hasSub) iconCy - dp(2.5f) else iconCy - (titlePaint.descent() + titlePaint.ascent()) / 2f
+        canvas.drawText(header, textLeft, headerBase, titlePaint)
 
-        subtitlePaint.textSize = dp(11.3f) * textScale
-        subtitlePaint.color = Color.argb(190, 220, 226, 238)
-        val sub = TextUtils.ellipsize(
-            state.subtitle,
-            subtitlePaint,
-            textMaxW,
-            TextUtils.TruncateAt.END
-        ).toString()
-        if (sub.isNotBlank()) {
+        if (hasSub) {
+            subtitlePaint.textSize = dp(11f) * textScale
+            subtitlePaint.color = Color.argb(185, 214, 222, 236)
+            val sub = TextUtils.ellipsize(
+                state.subtitle,
+                subtitlePaint,
+                textMaxW,
+                TextUtils.TruncateAt.END
+            ).toString()
             canvas.drawText(sub, textLeft, iconCy + dp(11.5f), subtitlePaint)
         }
 
-        val previewY = iconCy + iconR + dp(15f)
-        subtitlePaint.textSize = dp(11.8f) * textScale
-        subtitlePaint.color = Color.argb(225, 238, 242, 248)
-        val previewLine = TextUtils.ellipsize(
-            state.preview.ifBlank { "Toca abajo para abrir en ventana flotante" },
-            subtitlePaint,
-            (pillRect.width() - padH * 2f).coerceAtLeast(dp(60f)),
-            TextUtils.TruncateAt.END
-        ).toString()
-        canvas.drawText(previewLine, pillRect.left + padH, previewY, subtitlePaint)
+        val hintReserve = dp(18f)
+        val btnH = dp(30f)
+        val btnTop = pillRect.bottom - hintReserve - dp(6f) - btnH
 
-        val btnH = dp(31f)
-        val btnTop = pillRect.bottom - dp(13f) - btnH
-        val gap = dp(8f)
+        // Cuerpo completo del mensaje en hasta 4 líneas con StaticLayout cacheado
+        val bodyTop = iconCy + iconR + dp(8f)
+        val bodyBottom = (btnTop - dp(6f)).coerceAtLeast(bodyTop + dp(18f))
+        val bodyWidth = (pillRect.width() - padH * 2f).toInt().coerceAtLeast(1)
+        val bodySize = dp(12.5f) * textScale
+        val previewText = state.preview.ifBlank { "Toca abajo para abrir en ventana flotante" }
+        val layoutKey = listOf(previewText, bodyWidth, bodySize)
+        if (layoutKey != notifPreviewLayoutKey) {
+            notifPreviewLayoutKey = layoutKey
+            notifPreviewPaint.textSize = bodySize
+            notifPreviewPaint.color = Color.argb(232, 238, 242, 248)
+            notifPreviewLayout = StaticLayout.Builder.obtain(
+                previewText, 0, previewText.length, notifPreviewPaint, bodyWidth
+            )
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(dp(1.5f), 1f)
+                .setMaxLines(4)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .setIncludePad(false)
+                .build()
+        }
+        notifPreviewLayout?.let { layout ->
+            canvas.save()
+            canvas.clipRect(pillRect.left + padH, bodyTop, pillRect.right - padH, bodyBottom)
+            canvas.translate(pillRect.left + padH, bodyTop)
+            layout.draw(canvas)
+            canvas.restore()
+        }
+
+        // Fila de botones explícitos: Flotante | Acciones rápidas (0..2) | ✕
+        val gap = dp(7f)
+        val dismissW = dp(34f)
         val actionsCount = state.notificationActionLabels.size.coerceAtMost(2)
-        val totalBtns = 1 + actionsCount
-        val availW = pillRect.width() - padH * 2f - gap * (totalBtns - 1)
-        val btnW = availW / totalBtns
+        val totalMainBtns = 1 + actionsCount
+        val availMainW = (pillRect.width() - padH * 2f - dismissW - gap * totalMainBtns).coerceAtLeast(dp(80f))
+        val btnW = availMainW / totalMainBtns
 
         notifFloatBtnRect.set(pillRect.left + padH, btnTop, pillRect.left + padH + btnW, btnTop + btnH)
-        chipPaint.color = withAlpha(primaryArgb, 75)
+        chipPaint.color = withAlpha(primaryArgb, 82)
         canvas.drawRoundRect(notifFloatBtnRect, btnH / 2f, btnH / 2f, chipPaint)
         badgePaint.textSize = dp(11.2f)
         badgePaint.color = Color.WHITE
@@ -1869,6 +1968,26 @@ class DynamicIslandView(context: Context) : View(context) {
                 notifActionRects[i].setEmpty()
             }
         }
+
+        val dismissLeft = pillRect.right - padH - dismissW
+        notifDismissBtnRect.set(dismissLeft, btnTop, pillRect.right - padH, btnTop + btnH)
+        chipPaint.color = Color.argb(36, 255, 255, 255)
+        canvas.drawRoundRect(notifDismissBtnRect, btnH / 2f, btnH / 2f, chipPaint)
+        badgePaint.textSize = dp(12f)
+        badgePaint.color = Color.argb(230, 255, 255, 255)
+        val dismissBase = notifDismissBtnRect.centerY() - (badgePaint.descent() + badgePaint.ascent()) / 2f
+        canvas.drawText("✕", notifDismissBtnRect.centerX(), dismissBase, badgePaint)
+
+        // Pie sutil con guía de gestos
+        badgePaint.textSize = dp(9.4f)
+        badgePaint.color = Color.argb(145, 200, 210, 226)
+        val hintText = TextUtils.ellipsize(
+            "Toca: flotante · Desliza de lado/arriba: cerrar",
+            badgePaint,
+            (pillRect.width() - padH * 2f).coerceAtLeast(dp(80f)),
+            TextUtils.TruncateAt.END
+        ).toString()
+        canvas.drawText(hintText, pillRect.centerX(), pillRect.bottom - dp(7f), badgePaint)
     }
 
     private fun drawExpandedHub(canvas: Canvas, primaryArgb: Int, secondaryArgb: Int, topSafePx: Float) {

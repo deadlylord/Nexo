@@ -381,11 +381,8 @@ class MediaControlService : NotificationListenerService() {
         val notif = sbn.notification ?: return
         val flags = notif.flags
         val extras = notif.extras
-        val rawTitle = extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)
-            ?.toString()?.trim().orEmpty().take(48)
-        val rawText = extras?.getCharSequence(android.app.Notification.EXTRA_TEXT)
-            ?.toString()?.trim().orEmpty().take(110)
-        val titleLower = rawTitle.lowercase()
+        val (resolvedTitle, resolvedText) = extractNotificationContent(extras)
+        val titleLower = resolvedTitle.lowercase()
         val channel = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             notif.channelId.orEmpty().lowercase()
         } else ""
@@ -396,8 +393,8 @@ class MediaControlService : NotificationListenerService() {
                 context = applicationContext,
                 key = sbn.key.orEmpty(),
                 packageName = pkg,
-                callerName = rawTitle.ifBlank { "Llamada en curso" },
-                statusText = rawText.ifBlank { "En llamada" },
+                callerName = resolvedTitle.ifBlank { "Llamada en curso" },
+                statusText = resolvedText.ifBlank { "En llamada" },
                 contentIntent = notif.contentIntent,
                 startedAtMs = if (notif.`when` > 0L) notif.`when` else System.currentTimeMillis()
             )
@@ -425,7 +422,7 @@ class MediaControlService : NotificationListenerService() {
 
         // Evitar re-disparar la misma notificación repetida sin cambios de texto
         val notifKey = sbn.key.orEmpty()
-        val signature = "$notifKey|$rawTitle|$rawText"
+        val signature = "$notifKey|$resolvedTitle|$resolvedText"
         val nowMs = System.currentTimeMillis()
         if (signature == lastNotifSignature && (nowMs - lastNotifTimestampMs) < 15_000L) return
         lastNotifSignature = signature
@@ -450,8 +447,8 @@ class MediaControlService : NotificationListenerService() {
             context = applicationContext,
             key = notifKey,
             packageName = pkg,
-            title = rawTitle,
-            textPreview = rawText,
+            title = resolvedTitle,
+            textPreview = resolvedText,
             accentColor = accent,
             contentIntent = notif.contentIntent,
             actions = quickActions,
@@ -459,6 +456,77 @@ class MediaControlService : NotificationListenerService() {
         )
         com.stree.nexo.data.ClipboardHistoryStore.rememberIslandNotification(applicationContext, pulse)
         com.stree.nexo.panel.EdgePanelService.notifyNotificationPulse(applicationContext, pulse)
+    }
+
+    /**
+     * Extrae remitente/título y cuerpo completo priorizando MessagingStyle (WhatsApp,
+     * Telegram, Mensajes, Instagram), seguido de BigText, TextLines, Text y SubText.
+     */
+    private fun extractNotificationContent(extras: android.os.Bundle?): Pair<String, String> {
+        if (extras == null) return "" to ""
+        val baseTitle = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)
+            ?.toString()?.trim().orEmpty()
+        val conversationTitle = extras.getCharSequence(android.app.Notification.EXTRA_CONVERSATION_TITLE)
+            ?.toString()?.trim().orEmpty()
+
+        val parsedMessages = runCatching {
+            @Suppress("DEPRECATION")
+            val rawArray = extras.getParcelableArray(android.app.Notification.EXTRA_MESSAGES)
+            rawArray?.mapNotNull { item ->
+                val bundle = item as? android.os.Bundle ?: return@mapNotNull null
+                val text = bundle.getCharSequence("text")?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                val senderFromPerson = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                    runCatching {
+                        val person = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                            bundle.getParcelable("sender_person", android.app.Person::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            bundle.getParcelable("sender_person")
+                        }
+                        person?.name?.toString()?.trim()
+                    }.getOrNull()
+                } else null
+                val sender = senderFromPerson?.takeIf { it.isNotEmpty() }
+                    ?: bundle.getCharSequence("sender")?.toString()?.trim().orEmpty()
+                sender to text
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+
+        if (parsedMessages.isNotEmpty()) {
+            val recent = parsedMessages.takeLast(2)
+            val lastSender = recent.lastOrNull { it.first.isNotBlank() }?.first.orEmpty()
+            val header = conversationTitle.ifBlank { baseTitle.ifBlank { lastSender } }.take(64)
+            val isGroup = conversationTitle.isNotBlank() &&
+                !conversationTitle.equals(lastSender, ignoreCase = true)
+            val body = recent.joinToString("\n") { (sender, text) ->
+                if (isGroup && sender.isNotBlank()) "$sender: $text" else text
+            }.take(280)
+            return header to body
+        }
+
+        val bigText = extras.getCharSequence(android.app.Notification.EXTRA_BIG_TEXT)
+            ?.toString()?.trim().orEmpty()
+        val normalText = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)
+            ?.toString()?.trim().orEmpty()
+        val textLines = extras.getCharSequenceArray(android.app.Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.takeLast(2)
+            ?.joinToString("\n")
+            .orEmpty()
+        val subText = extras.getCharSequence(android.app.Notification.EXTRA_SUB_TEXT)
+            ?.toString()?.trim().orEmpty()
+
+        val resolvedText = when {
+            bigText.isNotBlank() && bigText.length >= normalText.length -> bigText
+            textLines.isNotBlank() -> textLines
+            normalText.isNotBlank() -> normalText
+            bigText.isNotBlank() -> bigText
+            else -> subText
+        }.take(280)
+
+        val resolvedTitle = conversationTitle.ifBlank { baseTitle }.take(64)
+        return resolvedTitle to resolvedText
     }
 
     override fun onNotificationRemoved(sbn: android.service.notification.StatusBarNotification?) {

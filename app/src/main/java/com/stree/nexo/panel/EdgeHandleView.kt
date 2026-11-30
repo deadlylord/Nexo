@@ -51,16 +51,20 @@ class EdgeHandleView(context: Context) : View(context) {
     private var expandProgress = 0f
     private var wavePhase = 0f
     private var holdProgress = 0f
+    private var pullRecentsSelected = false
+    private var recentsHighlightProgress = 0f
 
     private var expandAnimator: ValueAnimator? = null
     private var waveAnimator: ValueAnimator? = null
     private var holdAnimator: ValueAnimator? = null
+    private var recentsAnimator: ValueAnimator? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.STROKE
@@ -80,6 +84,7 @@ class EdgeHandleView(context: Context) : View(context) {
     private val iconRect = RectF()
     private val waveRect = RectF()
     private val ringRect = RectF()
+    private val tempRect = RectF()
     private val clipPath = Path()
     private val glyphPath = Path()
 
@@ -92,7 +97,10 @@ class EdgeHandleView(context: Context) : View(context) {
         iconBitmap = bitmap
         customAccentColor = accentColor
         holdProgress = 0f
+        pullRecentsSelected = false
+        recentsHighlightProgress = 0f
         holdAnimator?.cancel()
+        recentsAnimator?.cancel()
         animateExpand(to = 1f)
         startWave()
     }
@@ -101,23 +109,40 @@ class EdgeHandleView(context: Context) : View(context) {
         holdAnimator?.cancel()
         waveAnimator?.cancel()
         expandAnimator?.cancel()
+        recentsAnimator?.cancel()
         liveMode = EdgeLiveMode.BACK_PULL
         iconBitmap = null
         customAccentColor = null
         holdProgress = 0f
         wavePhase = 0f
+        pullRecentsSelected = false
+        recentsHighlightProgress = 0f
         expandProgress = progress.coerceIn(0f, 1f)
         invalidate()
     }
 
-    fun showLastAppPreview(appIcon: Bitmap?, holdDurationMs: Long) {
+    fun showLastAppPreview(appIcon: Bitmap?, holdDurationMs: Long, recentsSelected: Boolean = false) {
         liveMode = EdgeLiveMode.LAST_APP_PREVIEW
         iconBitmap = appIcon
         customAccentColor = null
+        pullRecentsSelected = recentsSelected
+        recentsHighlightProgress = if (recentsSelected) 1f else 0f
+        recentsAnimator?.cancel()
         waveAnimator?.cancel()
         wavePhase = 0f
         animateExpand(to = 1f, durationMs = 150L)
+        if (recentsSelected) {
+            holdAnimator?.cancel()
+            holdProgress = 0f
+            invalidate()
+        } else {
+            restartLastAppHoldProgress(holdDurationMs)
+        }
+    }
+
+    fun restartLastAppHoldProgress(holdDurationMs: Long) {
         holdAnimator?.cancel()
+        holdProgress = 0f
         holdAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = holdDurationMs.coerceAtLeast(120L)
             interpolator = LinearInterpolator()
@@ -127,6 +152,25 @@ class EdgeHandleView(context: Context) : View(context) {
             }
             start()
         }
+    }
+
+    fun setPullRecentsSelected(selected: Boolean) {
+        if (pullRecentsSelected == selected) return
+        pullRecentsSelected = selected
+        if (selected) {
+            holdAnimator?.cancel()
+        }
+        recentsAnimator?.cancel()
+        recentsAnimator = ValueAnimator.ofFloat(recentsHighlightProgress, if (selected) 1f else 0f).apply {
+            duration = 140L
+            interpolator = DecelerateInterpolator(1.6f)
+            addUpdateListener {
+                recentsHighlightProgress = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+        invalidate()
     }
 
     fun updatePreviewIcon(appIcon: Bitmap?) {
@@ -139,6 +183,7 @@ class EdgeHandleView(context: Context) : View(context) {
     fun collapseToIdle(onFinished: (() -> Unit)? = null) {
         holdAnimator?.cancel()
         waveAnimator?.cancel()
+        recentsAnimator?.cancel()
         if (liveMode == EdgeLiveMode.IDLE && expandProgress <= 0.01f) {
             onFinished?.invoke()
             return
@@ -149,6 +194,8 @@ class EdgeHandleView(context: Context) : View(context) {
             customAccentColor = null
             holdProgress = 0f
             wavePhase = 0f
+            pullRecentsSelected = false
+            recentsHighlightProgress = 0f
             invalidate()
             onFinished?.invoke()
         }
@@ -201,6 +248,7 @@ class EdgeHandleView(context: Context) : View(context) {
         expandAnimator?.cancel()
         waveAnimator?.cancel()
         holdAnimator?.cancel()
+        recentsAnimator?.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -235,14 +283,14 @@ class EdgeHandleView(context: Context) : View(context) {
 
         val expandedW = dp(
             when (liveMode) {
-                EdgeLiveMode.LAST_APP_PREVIEW -> 50f
+                EdgeLiveMode.LAST_APP_PREVIEW -> 52f
                 EdgeLiveMode.BACK_PULL -> 42f
                 else -> 46f
             }
         ).coerceAtMost(width - dp(6f))
         val expandedH = dp(
             when (liveMode) {
-                EdgeLiveMode.LAST_APP_PREVIEW -> 58f
+                EdgeLiveMode.LAST_APP_PREVIEW -> 108f
                 EdgeLiveMode.BACK_PULL -> 50f
                 else -> 54f
             }
@@ -355,27 +403,73 @@ class EdgeHandleView(context: Context) : View(context) {
                     }
                 }
                 EdgeLiveMode.LAST_APP_PREVIEW -> {
-                    val previewCy = cy - dp(3.5f)
+                    val sel = recentsHighlightProgress.coerceIn(0f, 1f)
+                    val topCy = pillBounds.top + dp(28f)
+                    val botCy = pillBounds.bottom - dp(28f)
+
+                    // Objetivo superior: última app + anillo de progreso
+                    val topScale = lerp(1.04f, 0.84f, sel)
+                    val topAlpha = (contentAlpha * lerp(1f, 0.44f, sel)).toInt().coerceIn(0, 255)
+                    val topHaloAlpha = (contentAlpha * 0.24f * (1f - sel)).toInt().coerceIn(0, 255)
+                    if (topHaloAlpha > 0) {
+                        haloPaint.style = Paint.Style.FILL
+                        haloPaint.color = withAlpha(activeAccent, topHaloAlpha)
+                        canvas.drawCircle(cx, topCy, dp(18f) * topScale, haloPaint)
+                    }
                     val bmp = iconBitmap
                     if (bmp != null) {
-                        drawCircularBitmap(canvas, bmp, cx, previewCy, dp(13.5f), contentAlpha)
+                        drawCircularBitmap(canvas, bmp, cx, topCy, dp(13.2f) * topScale, topAlpha)
                     } else {
-                        drawSwapGlyph(canvas, cx, previewCy, dp(9.5f), contentAlpha)
+                        drawSwapGlyph(canvas, cx, topCy, dp(9.2f) * topScale, topAlpha)
                     }
-                    // Anillo de progreso que indica cuándo salta a la última app
-                    val ringRadius = dp(18.5f)
+                    val ringRadius = dp(18.2f) * topScale
                     ringRect.set(
                         cx - ringRadius,
-                        previewCy - ringRadius,
+                        topCy - ringRadius,
                         cx + ringRadius,
-                        previewCy + ringRadius
+                        topCy + ringRadius
                     )
-                    progressPaint.strokeWidth = dp(2.4f)
-                    progressPaint.color = withAlpha(activeAccent, contentAlpha)
-                    canvas.drawArc(ringRect, -90f, 360f * holdProgress, false, progressPaint)
+                    val ringAlpha = (contentAlpha * (1f - sel * 0.78f)).toInt().coerceIn(0, 255)
+                    if (ringAlpha > 0 && holdProgress > 0.01f) {
+                        progressPaint.strokeWidth = dp(2.4f)
+                        progressPaint.color = withAlpha(activeAccent, ringAlpha)
+                        canvas.drawArc(ringRect, -90f, 360f * holdProgress, false, progressPaint)
+                    }
 
-                    // Indicador sutil inferior para deslizar abajo y abrir Recientes
-                    drawDownCueChevron(canvas, cx, pillBounds.bottom - dp(5.5f), dp(3.5f), (contentAlpha * 0.62f).toInt())
+                    // Separador sutil entre ambos objetivos
+                    val divW = dp(10f)
+                    iconPaint.color = withAlpha(Color.WHITE, (contentAlpha * 0.24f).toInt())
+                    iconPaint.strokeWidth = dp(1.2f)
+                    canvas.drawLine(cx - divW, cy, cx + divW, cy, iconPaint)
+
+                    // Objetivo inferior: Multitarea / Recientes (tarjetas superpuestas)
+                    val botScale = lerp(0.88f, 1.12f, sel)
+                    val botAlpha = (contentAlpha * lerp(0.62f, 1f, sel)).toInt().coerceIn(0, 255)
+                    val botRadius = dp(17.5f) * botScale
+                    haloPaint.style = Paint.Style.FILL
+                    haloPaint.color = if (sel > 0.05f) {
+                        withAlpha(activeAccent, (contentAlpha * lerp(0.10f, 0.36f, sel)).toInt())
+                    } else {
+                        withAlpha(Color.WHITE, (contentAlpha * 0.12f).toInt())
+                    }
+                    canvas.drawCircle(cx, botCy, botRadius, haloPaint)
+
+                    if (sel > 0.05f) {
+                        haloPaint.style = Paint.Style.STROKE
+                        haloPaint.strokeWidth = dp(2.0f)
+                        haloPaint.color = withAlpha(activeAccent, (contentAlpha * 0.92f * sel).toInt())
+                        canvas.drawCircle(cx, botCy, botRadius, haloPaint)
+                    }
+
+                    drawMultitaskGlyph(
+                        canvas = canvas,
+                        cx = cx,
+                        cy = botCy,
+                        r = dp(8.8f) * botScale,
+                        alpha = botAlpha,
+                        accentColor = activeAccent,
+                        selectedFraction = sel
+                    )
                 }
                 EdgeLiveMode.BACK_PULL, EdgeLiveMode.IDLE -> Unit
             }
@@ -454,14 +548,52 @@ class EdgeHandleView(context: Context) : View(context) {
         canvas.drawPath(glyphPath, iconPaint)
     }
 
-    private fun drawDownCueChevron(canvas: Canvas, cx: Float, cy: Float, r: Float, alpha: Int) {
-        iconPaint.color = withAlpha(Color.WHITE, alpha)
-        iconPaint.strokeWidth = dp(1.5f)
-        glyphPath.reset()
-        glyphPath.moveTo(cx - r, cy - r * 0.45f)
-        glyphPath.lineTo(cx, cy + r * 0.45f)
-        glyphPath.lineTo(cx + r, cy - r * 0.45f)
-        canvas.drawPath(glyphPath, iconPaint)
+    private fun drawMultitaskGlyph(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        r: Float,
+        alpha: Int,
+        accentColor: Int,
+        selectedFraction: Float
+    ) {
+        val cardW = r * 1.15f
+        val cardH = r * 1.32f
+        val corner = dp(2.2f)
+        val strokeColor = if (selectedFraction > 0.5f) {
+            withAlpha(Color.WHITE, alpha)
+        } else {
+            withAlpha(Color.WHITE, (alpha * 0.90f).toInt())
+        }
+
+        // Tarjeta trasera (arriba-izquierda)
+        iconPaint.color = withAlpha(if (selectedFraction > 0.4f) accentColor else Color.WHITE, (alpha * 0.78f).toInt())
+        iconPaint.strokeWidth = dp(1.75f)
+        tempRect.set(
+            cx - cardW * 0.78f,
+            cy - cardH * 0.68f,
+            cx + cardW * 0.36f,
+            cy + cardH * 0.42f
+        )
+        canvas.drawRoundRect(tempRect, corner, corner, iconPaint)
+
+        // Tarjeta delantera (abajo-derecha) con relleno sutil para sensación de tarjetas superpuestas
+        tempRect.set(
+            cx - cardW * 0.34f,
+            cy - cardH * 0.34f,
+            cx + cardW * 0.80f,
+            cy + cardH * 0.76f
+        )
+        haloPaint.style = Paint.Style.FILL
+        haloPaint.color = withAlpha(
+            if (selectedFraction > 0.4f) accentColor else Color.BLACK,
+            (alpha * if (selectedFraction > 0.4f) 0.42f else 0.55f).toInt()
+        )
+        canvas.drawRoundRect(tempRect, corner, corner, haloPaint)
+
+        iconPaint.color = strokeColor
+        iconPaint.strokeWidth = dp(1.9f)
+        canvas.drawRoundRect(tempRect, corner, corner, iconPaint)
     }
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t

@@ -1,8 +1,6 @@
 package com.stree.nexo.floating
 
 import android.animation.ValueAnimator
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -14,7 +12,6 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -33,28 +30,19 @@ import androidx.compose.ui.graphics.toArgb
 import com.stree.nexo.data.Haptics
 import com.stree.nexo.data.PanelSide
 import com.stree.nexo.data.Prefs
-import com.stree.nexo.data.UsageStore
-import com.stree.nexo.panel.SplitScreenService
+import com.stree.nexo.panel.EdgePanelService
 import com.stree.nexo.search.ItemLauncher
 import com.stree.nexo.ui.theme.visualSpec
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.hypot
 
 /**
- * Controlador de la burbuja flotante lateral para ventanas minimizadas:
- * - Detecta automáticamente cuando el usuario pulsa minimizar ("—") en la barra nativa
- *   de una ventana flotante (vía UsageStatsManager y/o SplitScreenService) y muestra
- *   la app como burbuja apilada en el borde.
- * - Un toque en la burbuja reabre la app directamente en ventana flotante.
- * - Doble toque en la burbuja abre el menú de pantallas divididas y ventanas flotantes.
- * - Incluye un pequeño indicador visual (icono 2×2) encima de la burbuja para señalar
- *   que el menú de ventanas / pantalla dividida está disponible.
- * - Arrastrar hacia la ✕ inferior limpia todas las burbujas.
+ * Controlador de la burbuja flotante lateral para ventanas activas y minimizadas:
+ * - Mientras hay una app flotante activa (sin minimizadas), muestra la burbuja en modo
+ *   minimizar ("—"): 1 toque minimiza explícitamente la ventana flotante a burbuja.
+ * - Cuando hay 1 app minimizada: 1 toque la reabre en ventana flotante.
+ * - Cuando hay 2+ apps minimizadas: 1 toque abre el menú selector para elegir cuál reabrir.
+ * - Doble toque o pulsación larga siempre abren el menú de ventanas y pantalla dividida.
+ * - Arrastrar hacia la ✕ inferior cierra y limpia todas las entradas flotantes.
  */
 class FloatingAppBubbleController(
     private val context: Context,
@@ -62,9 +50,8 @@ class FloatingAppBubbleController(
 ) {
     private val wm = context.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
-    private val usageStore = UsageStore(context)
 
-    // Burbuja lateral (apps minimizadas)
+    // Burbuja lateral (apps activas en modo minimizar / apps minimizadas)
     private var bubbleRoot: FrameLayout? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var dismissTarget: FrameLayout? = null
@@ -79,44 +66,16 @@ class FloatingAppBubbleController(
     private var savedYRatio: Float = 0.36f
     private var snapAnimator: ValueAnimator? = null
     private var suppressed = false
-
-    // Vigilante ligero de ventanas flotantes abiertas (solo respaldo cuando AccessibilityService no corre)
-    private val watcherScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var watcherJob: Job? = null
-    private val watcherInFlight = AtomicBoolean(false)
-    private var watcherRunning = false
     private var screenInteractive: Boolean =
         context.getSystemService(PowerManager::class.java)?.isInteractive ?: true
-    private var wasScreenOff = false
-    private var screenWakeGraceUntilMs = 0L
 
     // Gestión de toque simple vs doble toque
     private var pendingSingleTap: Runnable? = null
 
-    private val activeWatcherRunnable = object : Runnable {
-        override fun run() {
-            if (!watcherRunning || !screenInteractive || SplitScreenService.isRunning()) {
-                stopActiveWindowWatcher()
-                return
-            }
-            checkActiveWindowsForNativeMinimize()
-            if (watcherRunning) {
-                handler.postDelayed(this, WATCHER_POLL_MS)
-            }
-        }
-    }
-
     fun setScreenInteractive(interactive: Boolean) {
         if (screenInteractive == interactive) return
         screenInteractive = interactive
-        if (!interactive) {
-            wasScreenOff = true
-            stopActiveWindowWatcher()
-        } else {
-            if (wasScreenOff) {
-                wasScreenOff = false
-                screenWakeGraceUntilMs = System.currentTimeMillis() + 1_500L
-            }
+        if (interactive) {
             sync()
         }
     }
@@ -136,26 +95,15 @@ class FloatingAppBubbleController(
 
         val activeEntries = entries.filter { !it.minimized }
         val minimizedEntries = entries.filter { it.minimized }
-        val accessibilityRunning = SplitScreenService.isRunning()
-        val hasUsageAccess = usageStore.hasUsageAccess()
-        val canDetectMinimize = accessibilityRunning || hasUsageAccess
+        val activeMinimizeMode = minimizedEntries.isEmpty() && activeEntries.isNotEmpty()
+        val displayEntries = if (minimizedEntries.isNotEmpty()) minimizedEntries else activeEntries
 
-        // Cuando AccessibilityService está activo, los eventos de ventana ya detectan minimizar sin polling.
-        if (activeEntries.isNotEmpty() && hasUsageAccess && !accessibilityRunning && screenInteractive) {
-            startActiveWindowWatcher()
-        } else {
-            stopActiveWindowWatcher()
-        }
-
-        // Si podemos detectar el minimizar nativo, la burbuja solo aparece cuando hay apps minimizadas;
-        // si no hay ni Accesibilidad ni Acceso de Uso, mostramos la burbuja como respaldo inmediato.
-        val bubbleEntries = if (canDetectMinimize) minimizedEntries else entries
-        if (bubbleEntries.isNotEmpty()) {
+        if (displayEntries.isNotEmpty()) {
             val isNewBubble = bubbleRoot == null
             if (isNewBubble) {
                 attachBubble()
             }
-            renderBubble(bubbleEntries)
+            renderBubble(displayEntries, activeMinimizeMode = activeMinimizeMode)
             if (isNewBubble) {
                 animateBubbleEntrance()
             }
@@ -167,7 +115,6 @@ class FloatingAppBubbleController(
     fun hide() {
         snapAnimator?.cancel()
         snapAnimator = null
-        stopActiveWindowWatcher()
         cancelPendingSingleTap()
         handler.removeCallbacksAndMessages(null)
         hideBubbleOnly()
@@ -186,118 +133,7 @@ class FloatingAppBubbleController(
         countBadge = null
     }
 
-    private fun startActiveWindowWatcher() {
-        if (watcherRunning) return
-        watcherRunning = true
-        handler.removeCallbacks(activeWatcherRunnable)
-        handler.postDelayed(activeWatcherRunnable, WATCHER_POLL_MS)
-    }
 
-    private fun stopActiveWindowWatcher() {
-        watcherRunning = false
-        handler.removeCallbacks(activeWatcherRunnable)
-        watcherJob?.cancel()
-        watcherJob = null
-        watcherInFlight.set(false)
-    }
-
-    /**
-     * Consulta eventos de ciclo de vida recientes en segundo plano (Dispatchers.IO) para detectar
-     * cuando una ventana flotante pasa a segundo plano cuando AccessibilityService no está activo.
-     */
-    private fun checkActiveWindowsForNativeMinimize() {
-        if (!screenInteractive || SplitScreenService.isRunning()) {
-            stopActiveWindowWatcher()
-            return
-        }
-        val activeEntries = FloatingWindowRegistry.entries.value.filter { !it.minimized }
-        if (activeEntries.isEmpty() || suppressed) {
-            stopActiveWindowWatcher()
-            return
-        }
-        val now = System.currentTimeMillis()
-        if (now < screenWakeGraceUntilMs) return
-        if (!usageStore.hasUsageAccess()) {
-            stopActiveWindowWatcher()
-            return
-        }
-        if (!watcherInFlight.compareAndSet(false, true)) return
-
-        watcherJob = watcherScope.launch {
-            try {
-                val usm = context.getSystemService(UsageStatsManager::class.java) ?: return@launch
-                val oldestActiveMs = activeEntries.minOf { it.lastActiveMs }
-                val queryStart = maxOf(oldestActiveMs - 400L, now - 15_000L)
-                val events = runCatching { usm.queryEvents(queryStart, now) }.getOrNull() ?: return@launch
-
-                val activePkgs = activeEntries.mapTo(mutableSetOf()) { it.packageName }
-                val lastResumed = mutableMapOf<String, Long>()
-                val lastStopped = mutableMapOf<String, Long>()
-                val lastPaused = mutableMapOf<String, Long>()
-
-                val resumedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    UsageEvents.Event.ACTIVITY_RESUMED
-                } else {
-                    1
-                }
-                val pausedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    UsageEvents.Event.ACTIVITY_PAUSED
-                } else {
-                    2
-                }
-                val stoppedType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    UsageEvents.Event.ACTIVITY_STOPPED
-                } else {
-                    -1
-                }
-
-                val event = UsageEvents.Event()
-                while (events.hasNextEvent()) {
-                    events.getNextEvent(event)
-                    val pkg = event.packageName ?: continue
-                    if (pkg !in activePkgs) continue
-                    val ts = event.timeStamp
-                    when (event.eventType) {
-                        resumedType -> if (ts >= (lastResumed[pkg] ?: 0L)) lastResumed[pkg] = ts
-                        pausedType -> if (ts >= (lastPaused[pkg] ?: 0L)) lastPaused[pkg] = ts
-                        stoppedType -> if (stoppedType != -1 && ts >= (lastStopped[pkg] ?: 0L)) lastStopped[pkg] = ts
-                    }
-                }
-
-                val newlyMinimized = mutableListOf<String>()
-                for (entry in activeEntries) {
-                    if (now - entry.lastActiveMs < LAUNCH_GRACE_MS) continue
-                    val pkg = entry.packageName
-                    val resumedTs = lastResumed[pkg] ?: 0L
-                    val minimizedDetected = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val stoppedTs = lastStopped[pkg] ?: 0L
-                        stoppedTs >= entry.lastActiveMs &&
-                            stoppedTs >= resumedTs &&
-                            (now - stoppedTs) >= STOP_CONFIRM_MS
-                    } else {
-                        val pausedTs = lastPaused[pkg] ?: 0L
-                        pausedTs >= entry.lastActiveMs &&
-                            pausedTs >= resumedTs &&
-                            (now - pausedTs) >= STOP_CONFIRM_MS
-                    }
-                    if (minimizedDetected) {
-                        newlyMinimized += pkg
-                    }
-                }
-
-                if (newlyMinimized.isNotEmpty()) {
-                    handler.post {
-                        if (!screenInteractive || suppressed) return@post
-                        newlyMinimized.forEach { pkg ->
-                            FloatingWindowRegistry.markMinimized(context, pkg)
-                        }
-                    }
-                }
-            } finally {
-                watcherInFlight.set(false)
-            }
-        }
-    }
 
     private fun px(dp: Int): Int = (dp * context.resources.displayMetrics.density.coerceAtLeast(1f)).toInt()
 
@@ -428,32 +264,58 @@ class FloatingAppBubbleController(
         }
     }
 
-    private fun renderBubble(minimized: List<FloatingAppEntry>) {
-        val top = minimized.firstOrNull() ?: return
+    private fun renderBubble(entries: List<FloatingAppEntry>, activeMinimizeMode: Boolean) {
+        val top = entries.firstOrNull() ?: return
         val accent = accentColor()
 
-        (mainRingView?.background as? GradientDrawable)?.setStroke(px(2), accent)
+        (mainRingView?.background as? GradientDrawable)?.apply {
+            setColor(if (activeMinimizeMode) Color.argb(214, 18, 20, 30) else Color.argb(238, 18, 20, 30))
+            setStroke(px(2), if (activeMinimizeMode) Color.argb(215, 255, 255, 255) else accent)
+        }
 
         val drawable = runCatching {
             context.packageManager.getApplicationIcon(top.packageName)
         }.getOrNull()
-        appIconView?.setImageDrawable(drawable)
+        appIconView?.apply {
+            setImageDrawable(drawable)
+            alpha = if (activeMinimizeMode) 0.86f else 1f
+        }
 
         (menuIndicatorView?.background as? MenuIndicatorDrawable)?.updateAccent(accent)
 
-        backStackView?.visibility = if (minimized.size > 1) View.VISIBLE else View.GONE
+        backStackView?.visibility = if (!activeMinimizeMode && entries.size > 1) View.VISIBLE else View.GONE
+
+        bubbleRoot?.contentDescription = if (activeMinimizeMode) {
+            "Minimizar ${top.label} a burbuja. Toca para minimizar, doble toque para menú de ventanas."
+        } else {
+            "App minimizada de Nexo. Toca para abrir en flotante, doble toque para menú de ventanas y pantalla dividida."
+        }
 
         countBadge?.apply {
-            if (minimized.size > 1) {
-                visibility = View.VISIBLE
-                text = minimized.size.toString()
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(accent)
-                    setStroke(px(1), Color.argb(225, 14, 16, 24))
+            when {
+                activeMinimizeMode -> {
+                    visibility = View.VISIBLE
+                    text = "—"
+                    textSize = 12f
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(accent)
+                        setStroke(px(1), Color.argb(235, 14, 16, 24))
+                    }
                 }
-            } else {
-                visibility = View.GONE
+                entries.size > 1 -> {
+                    visibility = View.VISIBLE
+                    text = entries.size.toString()
+                    textSize = 10.5f
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(accent)
+                        setStroke(px(1), Color.argb(225, 14, 16, 24))
+                    }
+                }
+                else -> {
+                    visibility = View.GONE
+                }
             }
         }
     }
@@ -590,13 +452,27 @@ class FloatingAppBubbleController(
     private fun handleBubbleSingleTap() {
         Haptics.perform(context)
         val entries = FloatingWindowRegistry.entries.value
-        val target = entries.firstOrNull { it.minimized } ?: entries.firstOrNull() ?: return
-        ItemLauncher.launchPackageFloatingInBounds(
-            context = context,
-            packageName = target.packageName,
-            bounds = target.lastBounds,
-            registerInDock = true
-        )
+        val minimized = entries.filter { it.minimized }
+        val active = entries.filter { !it.minimized }
+        when {
+            minimized.size == 1 -> {
+                val target = minimized.first()
+                ItemLauncher.launchPackageFloatingInBounds(
+                    context = context,
+                    packageName = target.packageName,
+                    bounds = target.lastBounds,
+                    registerInDock = true
+                )
+            }
+            minimized.size >= 2 -> {
+                onOpenMenu(false)
+            }
+            active.isNotEmpty() -> {
+                val target = active.first()
+                FloatingWindowRegistry.markMinimized(context, target.packageName)
+                EdgePanelService.minimizeToBackground(context)
+            }
+        }
     }
 
     private fun handleBubbleDoubleTap(root: FrameLayout) {
@@ -786,9 +662,6 @@ class FloatingAppBubbleController(
     }
 
     companion object {
-        private const val WATCHER_POLL_MS = 1_500L
-        private const val LAUNCH_GRACE_MS = 1_000L
-        private const val STOP_CONFIRM_MS = 400L
         private const val DOUBLE_TAP_TIMEOUT_MS = 260L
         private const val LONG_PRESS_TIMEOUT_MS = 520L
     }

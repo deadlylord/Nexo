@@ -143,22 +143,18 @@ object FloatingWindowRegistry {
 
     /**
      * Cierra definitivamente una ventana flotante: la quita del registro y de la burbuja,
-     * sale de la ventana hacia el fondo y limpia su proceso en segundo plano.
+     * opcionalmente regresa al fondo y limpia su proceso en segundo plano.
      */
-    fun closeAppDefinitively(context: Context, packageName: String) {
+    fun closeAppDefinitively(
+        context: Context,
+        packageName: String,
+        returnToBackground: Boolean = true
+    ) {
         val appContext = context.applicationContext
         _entries.update { list -> list.filterNot { it.packageName == packageName } }
         EdgePanelService.syncFloatingBubble(appContext)
 
-        val nextActive = _entries.value.firstOrNull { !it.minimized }
-        if (nextActive != null) {
-            ItemLauncher.launchPackageFloatingInBounds(
-                context = appContext,
-                packageName = nextActive.packageName,
-                bounds = nextActive.lastBounds,
-                registerInDock = false
-            )
-        } else {
+        if (returnToBackground) {
             EdgePanelService.minimizeToBackground(appContext)
         }
 

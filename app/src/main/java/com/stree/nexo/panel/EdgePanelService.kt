@@ -315,6 +315,7 @@ class EdgePanelService : Service() {
     private val gestureScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pullInwardActive = false
     private var pullDownRecentsTriggered = false
+    private var pullRecentsHighlighted = false
     private var pullStartY = 0f
     private var pullBackTickPlayed = false
     private var pullArmed = false
@@ -439,7 +440,7 @@ class EdgePanelService : Service() {
     }
 
     private val holdAction = Runnable {
-        if (pullArmed && !pullTriggered) {
+        if (pullArmed && !pullTriggered && !pullRecentsHighlighted) {
             pullTriggered = true
             Haptics.perform(this, strong = true)
             collapseLiveAlert()
@@ -798,6 +799,7 @@ class EdgePanelService : Service() {
                 override fun onLongPress(mode: IslandMode) = handleIslandLongPress(mode)
                 override fun onSwipeDown(mode: IslandMode) = handleIslandSwipeDown(mode)
                 override fun onSwipeUpDismiss() = handleIslandSwipeUp()
+                override fun onSwipeHorizontalDismiss() = handleIslandHorizontalDismiss()
                 override fun onTapSatellite(satellite: IslandSatellite) = handleSatelliteTap(satellite)
                 override fun onMediaPrev() {
                     Haptics.perform(this@EdgePanelService)
@@ -1128,6 +1130,15 @@ class EdgePanelService : Service() {
         }
     }
 
+    private fun handleIslandHorizontalDismiss() {
+        Haptics.perform(this)
+        val currentMode = islandView?.mode
+        if (currentMode == IslandMode.NOTIFICATION || currentMode == IslandMode.EXPANDED_NOTIFICATION) {
+            latestIslandNotification = null
+        }
+        collapseIslandAllTemp()
+    }
+
     private fun handleSatelliteTap(satellite: IslandSatellite) {
         Haptics.perform(this)
         when (satellite) {
@@ -1176,11 +1187,21 @@ class EdgePanelService : Service() {
             pulse.textPreview.isNotBlank() -> pulse.textPreview
             else -> "Toca Flotante para abrir en ventana emergente"
         }
+        val expandedTitle = when {
+            locked -> pulse.appName
+            pulse.title.isNotBlank() -> pulse.title
+            else -> pulse.appName
+        }
+        val expandedSub = when {
+            locked -> "Notificación recibida"
+            pulse.title.isNotBlank() && !pulse.title.equals(pulse.appName, ignoreCase = true) -> pulse.appName
+            else -> ""
+        }
         renderIsland(
             IslandDisplayState(
                 mode = IslandMode.EXPANDED_NOTIFICATION,
-                title = pulse.appName,
-                subtitle = if (locked) "Notificación recibida" else pulse.title,
+                title = expandedTitle,
+                subtitle = expandedSub,
                 preview = preview,
                 icon = pulse.appIcon,
                 accentColor = pulse.accentColor,
@@ -1188,7 +1209,7 @@ class EdgePanelService : Service() {
             )
         )
         gestureHandler.removeCallbacks(islandExpandTimeoutRunnable)
-        gestureHandler.postDelayed(islandExpandTimeoutRunnable, 7_500L)
+        gestureHandler.postDelayed(islandExpandTimeoutRunnable, 8_500L)
     }
 
     private fun handleHubAction(action: IslandHubAction) {
@@ -2124,6 +2145,7 @@ class EdgePanelService : Service() {
         gestureHandler.removeCallbacks(collapseAlertRunnable)
         pullInwardActive = false
         pullDownRecentsTriggered = false
+        pullRecentsHighlighted = false
         pullBackTickPlayed = false
         pullArmed = false
         pullTriggered = false
@@ -2135,7 +2157,7 @@ class EdgePanelService : Service() {
     private fun setOverlayExpanded(expanded: Boolean) {
         val view = handleView ?: return
         val targetW = if (expanded) maxOf(idleWidthPx, dp(64)) else idleWidthPx
-        val targetH = if (expanded) maxOf(idleHeightPx, dp(76)) else idleHeightPx
+        val targetH = if (expanded) maxOf(idleHeightPx, dp(122)) else idleHeightPx
         if (layoutParams.width != targetW || layoutParams.height != targetH) {
             layoutParams.width = targetW
             layoutParams.height = targetH
@@ -2203,11 +2225,24 @@ class EdgePanelService : Service() {
             latestIslandNotification = pulse
             val locked = isDeviceLocked()
             activeNotifKey = pulse.key
+            val compactTitle = when {
+                locked -> pulse.appName
+                pulse.title.isBlank() -> pulse.appName
+                pulse.title.equals(pulse.appName, ignoreCase = true) -> pulse.appName
+                else -> "${pulse.title} · ${pulse.appName}"
+            }
+            val compactBody = when {
+                locked -> "Nueva notificación"
+                pulse.textPreview.isNotBlank() -> pulse.textPreview.replace('\n', ' ')
+                pulse.title.isNotBlank() -> pulse.title
+                else -> "Toca: flotante · Sostén: leer"
+            }
             showIslandAlert(
                 IslandDisplayState(
                     mode = IslandMode.NOTIFICATION,
-                    title = pulse.appName,
-                    subtitle = if (locked) "Nueva notificación" else pulse.title.ifBlank { "Toca: flotante · Sostén: leer" },
+                    title = compactTitle,
+                    subtitle = compactBody,
+                    preview = if (locked) "" else pulse.textPreview,
                     icon = pulse.appIcon,
                     accentColor = pulse.accentColor
                 ),
@@ -2558,6 +2593,7 @@ class EdgePanelService : Service() {
             doubleTapHandled = false
             pullInwardActive = false
             pullDownRecentsTriggered = false
+            pullRecentsHighlighted = false
             pullStartY = event.rawY
             pullBackTickPlayed = false
             pullArmed = false
@@ -2584,24 +2620,69 @@ class EdgePanelService : Service() {
                     pullInwardActive = true
                     pullStartY = event.rawY
                     pullBackTickPlayed = false
+                    pullRecentsHighlighted = false
                     gestureHandler.removeCallbacks(collapseAlertRunnable)
                     setOverlayExpanded(true)
                 }
 
                 if (pullInwardActive) {
+                    val pullDy = event.rawY - pullStartY
                     when {
                         // Regresar el dedo al borde cancela Atrás y cualquier espera armada
                         inward < dp(14) -> {
                             pullInwardActive = false
                             pullArmed = false
+                            pullRecentsHighlighted = false
                             pullBackTickPlayed = false
                             gestureHandler.removeCallbacks(holdAction)
+                            handleView?.setPullRecentsSelected(false)
                             handleView?.scaleX = 1f
                             collapseLiveAlert()
                         }
 
-                        // Deslizar hacia abajo durante el jalón abre Multitarea (Recientes) al instante
-                        event.rawY - pullStartY >= dp(46) -> {
+                        // Selector dual (arriba = última app, abajo = Multitarea)
+                        holdGestureAction == EdgeGestureAction.LAST_APP && (inward >= dp(30) || pullArmed || pullDy >= dp(32)) -> {
+                            if (!pullArmed) {
+                                pullArmed = true
+                                if (!pullBackTickPlayed) {
+                                    pullBackTickPlayed = true
+                                    Haptics.perform(this)
+                                }
+                                val startRecents = pullDy >= dp(32)
+                                pullRecentsHighlighted = startRecents
+                                gestureHandler.removeCallbacks(collapseAlertRunnable)
+                                setOverlayExpanded(true)
+                                handleView?.showLastAppPreview(
+                                    appIcon = cachedPreviousIcon,
+                                    holdDurationMs = HOLD_DELAY_MS,
+                                    recentsSelected = startRecents
+                                )
+                                if (cachedPreviousIcon == null) {
+                                    prefetchPreviousApp(updatePreview = true)
+                                }
+                                gestureHandler.removeCallbacks(holdAction)
+                                if (!startRecents) {
+                                    gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
+                                }
+                            } else {
+                                if (!pullRecentsHighlighted && pullDy >= dp(32)) {
+                                    pullRecentsHighlighted = true
+                                    gestureHandler.removeCallbacks(holdAction)
+                                    handleView?.setPullRecentsSelected(true)
+                                    Haptics.perform(this)
+                                } else if (pullRecentsHighlighted && pullDy < dp(22)) {
+                                    pullRecentsHighlighted = false
+                                    handleView?.setPullRecentsSelected(false)
+                                    handleView?.restartLastAppHoldProgress(HOLD_DELAY_MS)
+                                    Haptics.perform(this)
+                                    gestureHandler.removeCallbacks(holdAction)
+                                    gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
+                                }
+                            }
+                        }
+
+                        // Deslizar hacia abajo durante el jalón (cuando PULL_HOLD no es LAST_APP) abre Multitarea al instante
+                        holdGestureAction != EdgeGestureAction.LAST_APP && pullDy >= dp(46) -> {
                             gestureHandler.removeCallbacks(holdAction)
                             pullTriggered = true
                             pullDownRecentsTriggered = true
@@ -2628,18 +2709,9 @@ class EdgePanelService : Service() {
                                         pullBackTickPlayed = true
                                         Haptics.perform(this)
                                     }
-                                    if (holdGestureAction == EdgeGestureAction.LAST_APP) {
-                                        gestureHandler.removeCallbacks(collapseAlertRunnable)
-                                        setOverlayExpanded(true)
-                                        handleView?.showLastAppPreview(cachedPreviousIcon, HOLD_DELAY_MS)
-                                        if (cachedPreviousIcon == null) {
-                                            prefetchPreviousApp(updatePreview = true)
-                                        }
-                                    } else {
-                                        setOverlayExpanded(true)
-                                        handleView?.showBackPull((inward / dp(56)).coerceIn(0.2f, 1f))
-                                        handleView?.scaleX = 1.12f
-                                    }
+                                    setOverlayExpanded(true)
+                                    handleView?.showBackPull((inward / dp(56)).coerceIn(0.2f, 1f))
+                                    handleView?.scaleX = 1.12f
                                     gestureHandler.removeCallbacks(holdAction)
                                     gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
                                 }
@@ -2665,10 +2737,25 @@ class EdgePanelService : Service() {
                 val wasPullVisual = handleView?.liveMode == EdgeLiveMode.LAST_APP_PREVIEW ||
                     handleView?.liveMode == EdgeLiveMode.BACK_PULL
                 val wasPullInward = pullInwardActive
+                val wasRecentsSelected = pullRecentsHighlighted
                 pullArmed = false
                 pullInwardActive = false
+                pullRecentsHighlighted = false
                 pullBackTickPlayed = false
+                handleView?.setPullRecentsSelected(false)
                 handleView?.scaleX = 1f
+                if (event.actionMasked == MotionEvent.ACTION_UP &&
+                    wasRecentsSelected && !pullTriggered
+                ) {
+                    pullTriggered = true
+                    pullDownRecentsTriggered = true
+                    Haptics.perform(this, strong = true)
+                    collapseLiveAlert()
+                    if (!SplitScreenService.performRecents()) {
+                        promptAccessibilityNeeded()
+                    }
+                    return true
+                }
                 if (wasPullVisual && !pullTriggered) {
                     collapseLiveAlert()
                 }
