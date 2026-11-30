@@ -16,6 +16,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.stree.nexo.data.LastAppNavigator
 
 /**
  * Puente opcional para los atajos de dos apps.
@@ -41,6 +42,7 @@ class SplitScreenService : AccessibilityService() {
         instance = this
         EdgePanelService.syncFloatingBubble(applicationContext)
         EdgePanelService.reattachDynamicIsland(applicationContext)
+        EdgePanelService.onAccessibilityStateChanged(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -63,6 +65,7 @@ class SplitScreenService : AccessibilityService() {
             eventPkg != "com.android.systemui"
         ) {
             lastForegroundPackage = eventPkg
+            LastAppNavigator.recordForegroundPackage(applicationContext, eventPkg)
         }
         // Solo se usa el nombre del paquete y la geometría de ventana (bounds), sin leer contenido.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
@@ -370,6 +373,7 @@ class SplitScreenService : AccessibilityService() {
         if (instance === this) instance = null
         EdgePanelService.syncFloatingBubble(applicationContext)
         EdgePanelService.reattachDynamicIsland(applicationContext)
+        EdgePanelService.onAccessibilityStateChanged(applicationContext)
         super.onDestroy()
     }
 

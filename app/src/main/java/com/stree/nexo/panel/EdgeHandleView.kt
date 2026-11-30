@@ -26,6 +26,7 @@ enum class EdgeLiveMode {
     CLIPBOARD,
     SCREENSHOT,
     NOTIFICATION,
+    BACK_PULL,
     LAST_APP_PREVIEW
 }
 
@@ -77,7 +78,10 @@ class EdgeHandleView(context: Context) : View(context) {
 
     private val pillBounds = RectF()
     private val iconRect = RectF()
+    private val waveRect = RectF()
+    private val ringRect = RectF()
     private val clipPath = Path()
+    private val glyphPath = Path()
 
     fun showLiveAlert(
         mode: EdgeLiveMode,
@@ -93,13 +97,26 @@ class EdgeHandleView(context: Context) : View(context) {
         startWave()
     }
 
+    fun showBackPull(progress: Float) {
+        holdAnimator?.cancel()
+        waveAnimator?.cancel()
+        expandAnimator?.cancel()
+        liveMode = EdgeLiveMode.BACK_PULL
+        iconBitmap = null
+        customAccentColor = null
+        holdProgress = 0f
+        wavePhase = 0f
+        expandProgress = progress.coerceIn(0f, 1f)
+        invalidate()
+    }
+
     fun showLastAppPreview(appIcon: Bitmap?, holdDurationMs: Long) {
         liveMode = EdgeLiveMode.LAST_APP_PREVIEW
         iconBitmap = appIcon
         customAccentColor = null
         waveAnimator?.cancel()
         wavePhase = 0f
-        animateExpand(to = 1f, durationMs = 160L)
+        animateExpand(to = 1f, durationMs = 150L)
         holdAnimator?.cancel()
         holdAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = holdDurationMs.coerceAtLeast(120L)
@@ -204,6 +221,7 @@ class EdgeHandleView(context: Context) : View(context) {
             EdgeLiveMode.CLIPBOARD -> spec.primary.toArgb()
             EdgeLiveMode.SCREENSHOT -> spec.secondary.toArgb()
             EdgeLiveMode.NOTIFICATION -> primaryArgb
+            EdgeLiveMode.BACK_PULL -> primaryArgb
             EdgeLiveMode.LAST_APP_PREVIEW -> spec.primary.toArgb()
             EdgeLiveMode.IDLE -> primaryArgb
         }
@@ -215,10 +233,20 @@ class EdgeHandleView(context: Context) : View(context) {
         val idleH = if (compact) idleW.coerceAtMost(height.toFloat())
             else dp(Prefs.indicatorHeight(context).toFloat()).coerceAtMost(height.toFloat())
 
-        val expandedW = dp(if (liveMode == EdgeLiveMode.LAST_APP_PREVIEW) 50f else 46f)
-            .coerceAtMost(width - dp(6f))
-        val expandedH = dp(if (liveMode == EdgeLiveMode.LAST_APP_PREVIEW) 50f else 54f)
-            .coerceAtMost(height - dp(6f))
+        val expandedW = dp(
+            when (liveMode) {
+                EdgeLiveMode.LAST_APP_PREVIEW -> 50f
+                EdgeLiveMode.BACK_PULL -> 42f
+                else -> 46f
+            }
+        ).coerceAtMost(width - dp(6f))
+        val expandedH = dp(
+            when (liveMode) {
+                EdgeLiveMode.LAST_APP_PREVIEW -> 58f
+                EdgeLiveMode.BACK_PULL -> 50f
+                else -> 54f
+            }
+        ).coerceAtMost(height - dp(6f))
 
         val curW = lerp(idleW, expandedW, expandProgress)
         val curH = lerp(idleH, expandedH, expandProgress)
@@ -229,13 +257,16 @@ class EdgeHandleView(context: Context) : View(context) {
         pillBounds.set(left, top, left + curW, top + curH)
 
         // Onda luminosa expansiva durante avisos vivos
-        if (expandProgress > 0.15f && liveMode != EdgeLiveMode.LAST_APP_PREVIEW) {
+        if (expandProgress > 0.15f &&
+            liveMode != EdgeLiveMode.LAST_APP_PREVIEW &&
+            liveMode != EdgeLiveMode.BACK_PULL
+        ) {
             val waveSpread = dp(10f) * wavePhase
             val waveAlpha = ((1f - wavePhase) * 0.42f * expandProgress * 255).toInt().coerceIn(0, 255)
             glowPaint.color = withAlpha(activeAccent, waveAlpha)
             glowPaint.style = Paint.Style.STROKE
             glowPaint.strokeWidth = dp(2.2f)
-            val waveRect = RectF(
+            waveRect.set(
                 pillBounds.left - waveSpread,
                 pillBounds.top - waveSpread,
                 pillBounds.right + waveSpread,
@@ -306,8 +337,11 @@ class EdgeHandleView(context: Context) : View(context) {
             }
         }
 
-        // Contenido expandido (icono de evento o vista previa de última app)
-        if (expandProgress > 0.35f) {
+        // Contenido expandido (icono de evento, gesto Atrás o vista previa de última app)
+        if (liveMode == EdgeLiveMode.BACK_PULL && expandProgress > 0.18f) {
+            val contentAlpha = (((expandProgress - 0.18f) / 0.62f).coerceIn(0f, 1f) * 255f).toInt()
+            drawBackChevronGlyph(canvas, cx, cy, dp(9.5f), contentAlpha)
+        } else if (expandProgress > 0.35f) {
             val contentAlpha = (((expandProgress - 0.35f) / 0.65f).coerceIn(0f, 1f) * 255f).toInt()
             when (liveMode) {
                 EdgeLiveMode.CLIPBOARD -> drawClipboardGlyph(canvas, cx, cy, dp(11f), contentAlpha)
@@ -321,20 +355,29 @@ class EdgeHandleView(context: Context) : View(context) {
                     }
                 }
                 EdgeLiveMode.LAST_APP_PREVIEW -> {
+                    val previewCy = cy - dp(3.5f)
                     val bmp = iconBitmap
                     if (bmp != null) {
-                        drawCircularBitmap(canvas, bmp, cx, cy, dp(14.5f), contentAlpha)
+                        drawCircularBitmap(canvas, bmp, cx, previewCy, dp(13.5f), contentAlpha)
                     } else {
-                        drawSwapGlyph(canvas, cx, cy, dp(10f), contentAlpha)
+                        drawSwapGlyph(canvas, cx, previewCy, dp(9.5f), contentAlpha)
                     }
                     // Anillo de progreso que indica cuándo salta a la última app
-                    val ringRadius = dp(20f)
-                    val ringRect = RectF(cx - ringRadius, cy - ringRadius, cx + ringRadius, cy + ringRadius)
+                    val ringRadius = dp(18.5f)
+                    ringRect.set(
+                        cx - ringRadius,
+                        previewCy - ringRadius,
+                        cx + ringRadius,
+                        previewCy + ringRadius
+                    )
                     progressPaint.strokeWidth = dp(2.4f)
                     progressPaint.color = withAlpha(activeAccent, contentAlpha)
                     canvas.drawArc(ringRect, -90f, 360f * holdProgress, false, progressPaint)
+
+                    // Indicador sutil inferior para deslizar abajo y abrir Recientes
+                    drawDownCueChevron(canvas, cx, pillBounds.bottom - dp(5.5f), dp(3.5f), (contentAlpha * 0.62f).toInt())
                 }
-                EdgeLiveMode.IDLE -> Unit
+                EdgeLiveMode.BACK_PULL, EdgeLiveMode.IDLE -> Unit
             }
         }
     }
@@ -397,6 +440,28 @@ class EdgeHandleView(context: Context) : View(context) {
         canvas.drawLine(cx + r * 0.2f, cy - r * 0.6f, cx + r * 0.6f, cy - r * 0.25f, iconPaint)
         canvas.drawLine(cx - r * 0.6f, cy + r * 0.35f, cx + r * 0.6f, cy + r * 0.35f, iconPaint)
         canvas.drawLine(cx - r * 0.2f, cy + r * 0.7f, cx - r * 0.6f, cy + r * 0.35f, iconPaint)
+    }
+
+    private fun drawBackChevronGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, alpha: Int) {
+        iconPaint.color = withAlpha(Color.WHITE, alpha)
+        iconPaint.strokeWidth = dp(2.3f)
+        // Apunta hacia el interior de la pantalla siguiendo la dirección del arrastre
+        val dir = if (side == PanelSide.START) 1f else -1f
+        glyphPath.reset()
+        glyphPath.moveTo(cx - dir * r * 0.28f, cy - r * 0.56f)
+        glyphPath.lineTo(cx + dir * r * 0.30f, cy)
+        glyphPath.lineTo(cx - dir * r * 0.28f, cy + r * 0.56f)
+        canvas.drawPath(glyphPath, iconPaint)
+    }
+
+    private fun drawDownCueChevron(canvas: Canvas, cx: Float, cy: Float, r: Float, alpha: Int) {
+        iconPaint.color = withAlpha(Color.WHITE, alpha)
+        iconPaint.strokeWidth = dp(1.5f)
+        glyphPath.reset()
+        glyphPath.moveTo(cx - r, cy - r * 0.45f)
+        glyphPath.lineTo(cx, cy + r * 0.45f)
+        glyphPath.lineTo(cx + r, cy - r * 0.45f)
+        canvas.drawPath(glyphPath, iconPaint)
     }
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t

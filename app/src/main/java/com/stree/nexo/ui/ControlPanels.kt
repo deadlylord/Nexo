@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Vibration
@@ -58,6 +59,7 @@ import com.stree.nexo.QuickClipActivity
 import com.stree.nexo.R
 import com.stree.nexo.data.Haptics
 import com.stree.nexo.data.Prefs
+import com.stree.nexo.panel.EdgePanelService
 import com.stree.nexo.panel.SilenceResult
 import com.stree.nexo.panel.SoundControl
 import com.stree.nexo.ui.theme.visualSpec
@@ -354,7 +356,7 @@ internal fun ControlPanelPage(
                             }
                         }
 
-                        // Fila 3: Capturas recientes y Portapapeles (QuickClip)
+                        // Fila 3: Capturas recientes, Portapapeles y Pausar Nexo (Modo bancos)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -385,6 +387,23 @@ internal fun ControlPanelPage(
                                 modifier = Modifier.weight(1f).height(52.dp)
                             ) {
                                 openQuickClipTab("clipboard")
+                            }
+
+                            ControlIconTile(
+                                icon = Icons.Filled.PauseCircle,
+                                contentDescription = "Pausar Nexo (bancos)",
+                                active = false,
+                                iconBrush = iconBrush,
+                                activeBg = activeBg,
+                                activeBorder = activeBorder,
+                                idleBg = idleBg,
+                                idleBorder = idleBorder,
+                                modifier = Modifier.weight(1f).height(52.dp)
+                            ) {
+                                Haptics.perform(context)
+                                EdgePanelService.setPaused(context, true)
+                                context.controlMessage("Nexo en pausa — reanúdalo desde la notificación")
+                                onDismiss?.invoke()
                             }
                         }
                     }

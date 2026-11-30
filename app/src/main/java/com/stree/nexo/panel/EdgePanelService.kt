@@ -2,6 +2,7 @@ package com.stree.nexo.panel
 
 import android.app.ActivityOptions
 import android.app.KeyguardManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,6 +17,7 @@ import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioDeviceCallback
@@ -163,6 +165,7 @@ class EdgePanelService : Service() {
     }
 
     private val autoOpenUnlockRunnable = Runnable {
+        if (isPausedForPrivacy) return@Runnable
         if (!Prefs.autoOpenOnUnlock(this)) return@Runnable
         if (!Settings.canDrawOverlays(this)) return@Runnable
         if (panelUiVisible || hostUiVisible) return@Runnable
@@ -310,10 +313,12 @@ class EdgePanelService : Service() {
     private var doubleTapHandled = false
     private val gestureHandler = Handler(Looper.getMainLooper())
     private val gestureScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var pullInwardActive = false
+    private var pullDownRecentsTriggered = false
+    private var pullStartY = 0f
+    private var pullBackTickPlayed = false
     private var pullArmed = false
     private var pullTriggered = false
-    private var holdX = 0f
-    private var holdY = 0f
 
     private var cachedPreviousTarget: PreviousAppTarget? = null
     private var cachedPreviousIcon: Bitmap? = null
@@ -522,7 +527,7 @@ class EdgePanelService : Service() {
         isScreenInteractive = getSystemService(PowerManager::class.java)?.isInteractive ?: true
         currentCall = ClipboardHistoryStore.activeCall
         lastKnownRingerMode = getSystemService(AudioManager::class.java)?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
-        if (Prefs.isPanelEnabled(this)) {
+        if (!isPausedForPrivacy && Prefs.isPanelEnabled(this)) {
             addHandle()
             setupDynamicIsland()
         }
@@ -533,16 +538,20 @@ class EdgePanelService : Service() {
         registerSystemIslandObservers()
         observeMediaPlayback()
 
-        setHandleVisible(!hostUiVisible && !panelUiVisible)
+        setHandleVisible(!isPausedForPrivacy && !hostUiVisible && !panelUiVisible)
         floatingBubble.setScreenInteractive(isScreenInteractive)
-        floatingBubble.setSuppressed(hostUiVisible || panelUiVisible)
-        floatingBubble.sync()
+        floatingBubble.setSuppressed(isPausedForPrivacy || hostUiVisible || panelUiVisible)
+        if (!isPausedForPrivacy) {
+            floatingBubble.sync()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        refreshIslandIdleState()
-        floatingBubble.sync()
+        if (!isPausedForPrivacy) {
+            refreshIslandIdleState()
+            floatingBubble.sync()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -550,18 +559,40 @@ class EdgePanelService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_TOGGLE_PAUSE) {
+            val targetPaused = if (intent.hasExtra(EXTRA_PAUSED)) {
+                intent.getBooleanExtra(EXTRA_PAUSED, !isPausedForPrivacy)
+            } else {
+                !isPausedForPrivacy
+            }
+            applyPrivacyPauseState(targetPaused)
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_OPEN_ACCESSIBILITY) {
+            startOverlayActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            return START_STICKY
+        }
         if (intent?.action == ACTION_REFRESH) {
             invalidatePlaylistCache()
-            addHandle()
-            setupDynamicIsland()
+            if (!isPausedForPrivacy && Prefs.isPanelEnabled(this)) {
+                addHandle()
+                setupDynamicIsland()
+                floatingBubble.sync()
+            } else if (isPausedForPrivacy) {
+                removeHandle()
+                removeDynamicIsland()
+                floatingBubble.setSuppressed(true)
+            }
             registerScreenshotObserver()
-            floatingBubble.sync()
+            updateForegroundNotification()
         }
         if (intent?.action == ACTION_SYNC_BUBBLE) {
-            floatingBubble.setSuppressed(hostUiVisible || panelUiVisible)
-            floatingBubble.sync()
+            floatingBubble.setSuppressed(isPausedForPrivacy || hostUiVisible || panelUiVisible)
+            if (!isPausedForPrivacy) {
+                floatingBubble.sync()
+            }
         }
-        if (intent?.action == ACTION_WIDGET) intent.getStringExtra("item_id")?.let { id ->
+        if (intent?.action == ACTION_WIDGET && !isPausedForPrivacy) intent.getStringExtra("item_id")?.let { id ->
             runCatching { floatingWidget.show(id) }
                 .onFailure { Toast.makeText(this, "No se pudo abrir el widget", Toast.LENGTH_SHORT).show() }
         }
@@ -730,6 +761,7 @@ class EdgePanelService : Service() {
 
     private fun setupDynamicIsland() {
         removeDynamicIsland()
+        if (isPausedForPrivacy) return
         val accWm = SplitScreenService.overlayWindowManager()
         val canAttachOverlay = accWm != null || Settings.canDrawOverlays(this)
         if (!canAttachOverlay || !Prefs.dynamicIslandEnabled(this)) return
@@ -1286,6 +1318,7 @@ class EdgePanelService : Service() {
     }
 
     private fun canShowIsland(): Boolean {
+        if (isPausedForPrivacy) return false
         if (!Prefs.dynamicIslandEnabled(this)) return false
         if (isLandscapeHidden()) return false
         if (Prefs.dynamicIslandHideOnLock(this) && (screenWasOff || isDeviceLocked())) return false
@@ -2019,6 +2052,7 @@ class EdgePanelService : Service() {
         }
 
         removeHandle()
+        if (isPausedForPrivacy) return
 
         val side = Prefs.panelSide(this)
         idleWidthPx = dp(Prefs.activationWidth(this))
@@ -2050,15 +2084,12 @@ class EdgePanelService : Service() {
             alpha = Prefs.activatorOpacity(this@EdgePanelService)
             isHapticFeedbackEnabled = true
             setOnTouchListener { _, event -> handleTouch(event) }
-        }
-
-        // No excluimos el gesto del sistema para que el gesto nativo "Atrás"
-        // de Android funcione directamente sobre la barra sin interrupciones.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            runCatching {
-                view.systemGestureExclusionRects = emptyList()
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                updateHandleGestureExclusion(v)
             }
         }
+
+        updateHandleGestureExclusion(view)
 
         handleView = view
 
@@ -2070,10 +2101,32 @@ class EdgePanelService : Service() {
         }
     }
 
+    /**
+     * Excluye el gesto nativo "Atrás" estrictamente sobre el tirador cuando Nexo puede
+     * ejecutar su propio Atrás (Accesibilidad activa) o el gesto no es Atrás.
+     */
+    private fun updateHandleGestureExclusion(targetView: View? = handleView) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val view = targetView ?: return
+        val shouldExclude = SplitScreenService.isRunning() ||
+            Prefs.edgeGestureAction(this, EdgeGesture.SWIPE_IN) != EdgeGestureAction.SYSTEM_BACK
+        runCatching {
+            view.systemGestureExclusionRects = if (shouldExclude && view.width > 0 && view.height > 0) {
+                listOf(Rect(0, 0, view.width, view.height))
+            } else {
+                emptyList()
+            }
+        }
+    }
+
     private fun removeHandle() {
         gestureHandler.removeCallbacks(holdAction)
         gestureHandler.removeCallbacks(collapseAlertRunnable)
+        pullInwardActive = false
+        pullDownRecentsTriggered = false
+        pullBackTickPlayed = false
         pullArmed = false
+        pullTriggered = false
         val view = handleView ?: return
         runCatching { windowManager.removeView(view) }
         handleView = null
@@ -2091,7 +2144,7 @@ class EdgePanelService : Service() {
     }
 
     private fun triggerCopyAlert() {
-        if (hostUiVisible || panelUiVisible) return
+        if (isPausedForPrivacy || hostUiVisible || panelUiVisible) return
         val now = System.currentTimeMillis()
         if (now - lastCopyAlertMs < 1_800L) return
         lastCopyAlertMs = now
@@ -2111,7 +2164,7 @@ class EdgePanelService : Service() {
     }
 
     private fun triggerScreenshotAlert(alreadyQueried: Boolean = false) {
-        if (hostUiVisible || panelUiVisible) return
+        if (isPausedForPrivacy || hostUiVisible || panelUiVisible) return
         val now = System.currentTimeMillis()
         if (now - lastShotAlertMs < 2_500L) return
         lastShotAlertMs = now
@@ -2138,7 +2191,7 @@ class EdgePanelService : Service() {
     }
 
     private fun triggerNotificationAlert(pulse: NotificationPulse) {
-        if (hostUiVisible || panelUiVisible) return
+        if (isPausedForPrivacy || hostUiVisible || panelUiVisible) return
         if (Prefs.edgePulseOnNotification(this)) {
             showLiveAlert(
                 mode = EdgeLiveMode.NOTIFICATION,
@@ -2166,7 +2219,7 @@ class EdgePanelService : Service() {
     private fun showLiveAlert(mode: EdgeLiveMode, bitmap: Bitmap?, accentColor: Int?) {
         val view = handleView ?: return
         if (view.visibility != View.VISIBLE) return
-        if (pullArmed) return
+        if (pullArmed || pullInwardActive) return
         gestureHandler.removeCallbacks(collapseAlertRunnable)
         setOverlayExpanded(true)
         view.alpha = 1f
@@ -2481,11 +2534,6 @@ class EdgePanelService : Service() {
     }
 
     private fun prefetchPreviousApp(updatePreview: Boolean = false) {
-        if (!UsageStore(this).hasUsageAccess()) {
-            cachedPreviousTarget = null
-            cachedPreviousIcon = null
-            return
-        }
         prefetchPreviousJob?.cancel()
         prefetchPreviousJob = gestureScope.launch {
             val target = withContext(Dispatchers.IO) {
@@ -2508,6 +2556,10 @@ class EdgePanelService : Service() {
             downRawY = event.rawY
             rejectedGesture = false
             doubleTapHandled = false
+            pullInwardActive = false
+            pullDownRecentsTriggered = false
+            pullStartY = event.rawY
+            pullBackTickPlayed = false
             pullArmed = false
             pullTriggered = false
             gestureHandler.removeCallbacks(holdAction)
@@ -2521,43 +2573,88 @@ class EdgePanelService : Service() {
             MotionEvent.ACTION_DOWN -> return true
 
             MotionEvent.ACTION_MOVE -> {
-                if (doubleTapHandled) return true
+                if (doubleTapHandled || pullTriggered) return true
                 val dx = event.rawX - downRawX
                 val dy = event.rawY - downRawY
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) rejectedGesture = true
                 val inward = if (Prefs.panelSide(this) == PanelSide.START) dx else -dx
-                val canHold = inward >= dp(30) && abs(dx) > abs(dy) * 1.5f
                 val holdGestureAction = Prefs.edgeGestureAction(this, EdgeGesture.PULL_HOLD)
 
-                if (!pullTriggered && canHold && holdGestureAction != EdgeGestureAction.NONE) {
-                    if (!pullArmed) {
-                        pullArmed = true
-                        holdX = event.rawX; holdY = event.rawY
-                        Haptics.perform(this)
-                        if (holdGestureAction == EdgeGestureAction.LAST_APP) {
-                            gestureHandler.removeCallbacks(collapseAlertRunnable)
-                            setOverlayExpanded(true)
-                            handleView?.showLastAppPreview(cachedPreviousIcon, HOLD_DELAY_MS)
-                            if (cachedPreviousIcon == null) prefetchPreviousApp(updatePreview = true)
-                        } else {
-                            handleView?.scaleX = 1.5f
+                if (!pullInwardActive && inward >= dp(24) && abs(dx) > abs(dy) * 1.25f) {
+                    pullInwardActive = true
+                    pullStartY = event.rawY
+                    pullBackTickPlayed = false
+                    gestureHandler.removeCallbacks(collapseAlertRunnable)
+                    setOverlayExpanded(true)
+                }
+
+                if (pullInwardActive) {
+                    when {
+                        // Regresar el dedo al borde cancela Atrás y cualquier espera armada
+                        inward < dp(14) -> {
+                            pullInwardActive = false
+                            pullArmed = false
+                            pullBackTickPlayed = false
+                            gestureHandler.removeCallbacks(holdAction)
+                            handleView?.scaleX = 1f
+                            collapseLiveAlert()
                         }
-                        gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
-                    } else if (abs(event.rawX - holdX) > touchSlop * 2 || abs(event.rawY - holdY) > touchSlop * 2) {
-                        holdX = event.rawX; holdY = event.rawY
-                        gestureHandler.removeCallbacks(holdAction)
-                        gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
-                        if (holdGestureAction == EdgeGestureAction.LAST_APP) {
-                            handleView?.showLastAppPreview(cachedPreviousIcon, HOLD_DELAY_MS)
+
+                        // Deslizar hacia abajo durante el jalón abre Multitarea (Recientes) al instante
+                        event.rawY - pullStartY >= dp(46) -> {
+                            gestureHandler.removeCallbacks(holdAction)
+                            pullTriggered = true
+                            pullDownRecentsTriggered = true
+                            pullArmed = false
+                            pullInwardActive = false
+                            handleView?.scaleX = 1f
+                            Haptics.perform(this, strong = true)
+                            collapseLiveAlert()
+                            if (!SplitScreenService.performRecents()) {
+                                promptAccessibilityNeeded()
+                            }
                         }
-                    }
-                } else if (!pullTriggered && pullArmed) {
-                    pullArmed = false
-                    gestureHandler.removeCallbacks(holdAction)
-                    if (handleView?.liveMode == EdgeLiveMode.LAST_APP_PREVIEW) {
-                        collapseLiveAlert()
-                    } else {
-                        handleView?.scaleX = 1f
+
+                        else -> {
+                            if (!pullBackTickPlayed && inward >= dp(32)) {
+                                pullBackTickPlayed = true
+                                Haptics.perform(this)
+                            }
+
+                            if (inward >= dp(30) && holdGestureAction != EdgeGestureAction.NONE) {
+                                if (!pullArmed) {
+                                    pullArmed = true
+                                    if (!pullBackTickPlayed) {
+                                        pullBackTickPlayed = true
+                                        Haptics.perform(this)
+                                    }
+                                    if (holdGestureAction == EdgeGestureAction.LAST_APP) {
+                                        gestureHandler.removeCallbacks(collapseAlertRunnable)
+                                        setOverlayExpanded(true)
+                                        handleView?.showLastAppPreview(cachedPreviousIcon, HOLD_DELAY_MS)
+                                        if (cachedPreviousIcon == null) {
+                                            prefetchPreviousApp(updatePreview = true)
+                                        }
+                                    } else {
+                                        setOverlayExpanded(true)
+                                        handleView?.showBackPull((inward / dp(56)).coerceIn(0.2f, 1f))
+                                        handleView?.scaleX = 1.12f
+                                    }
+                                    gestureHandler.removeCallbacks(holdAction)
+                                    gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
+                                }
+                            } else {
+                                if (pullArmed && inward < dp(18)) {
+                                    pullArmed = false
+                                    gestureHandler.removeCallbacks(holdAction)
+                                    handleView?.scaleX = 1f
+                                }
+                                if (!pullArmed) {
+                                    setOverlayExpanded(true)
+                                    handleView?.showBackPull((inward / dp(56)).coerceIn(0.2f, 1f))
+                                }
+                            }
+                        }
                     }
                 }
                 return true
@@ -2565,9 +2662,14 @@ class EdgePanelService : Service() {
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 gestureHandler.removeCallbacks(holdAction)
-                val wasPreview = handleView?.liveMode == EdgeLiveMode.LAST_APP_PREVIEW
+                val wasPullVisual = handleView?.liveMode == EdgeLiveMode.LAST_APP_PREVIEW ||
+                    handleView?.liveMode == EdgeLiveMode.BACK_PULL
+                val wasPullInward = pullInwardActive
                 pullArmed = false
-                if (wasPreview && !pullTriggered) {
+                pullInwardActive = false
+                pullBackTickPlayed = false
+                handleView?.scaleX = 1f
+                if (wasPullVisual && !pullTriggered) {
                     collapseLiveAlert()
                 }
                 if (event.actionMasked == MotionEvent.ACTION_UP &&
@@ -2576,7 +2678,10 @@ class EdgePanelService : Service() {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
                     val inward = if (Prefs.panelSide(this) == PanelSide.START) dx else -dx
-                    if (abs(dy) >= dp(32) && abs(dy) > abs(dx) * 1.5f) {
+                    if (wasPullInward) {
+                        collapseLiveAlert()
+                        executeGesture(EdgeGesture.SWIPE_IN)
+                    } else if (abs(dy) >= dp(32) && abs(dy) > abs(dx) * 1.5f) {
                         collapseLiveAlert()
                         executeGesture(if (dy < 0) EdgeGesture.SWIPE_UP else EdgeGesture.SWIPE_DOWN)
                     } else if (inward >= dp(36) && abs(dx) > abs(dy) * 1.5f) {
@@ -2584,7 +2689,7 @@ class EdgePanelService : Service() {
                         executeGesture(EdgeGesture.SWIPE_IN)
                     }
                 }
-                if (handleView?.isShowingLiveAlert() != true && !wasPreview) {
+                if (handleView?.isShowingLiveAlert() != true && !wasPullVisual) {
                     resetHandleVisual()
                 }
                 return true
@@ -2614,7 +2719,9 @@ class EdgePanelService : Service() {
             EdgeGestureAction.LAST_APP -> openLastApp()
             EdgeGestureAction.SYSTEM_BACK -> {
                 val ok = SplitScreenService.performBack()
-                if (!ok && gesture != EdgeGesture.SWIPE_IN) {
+                if (ok) {
+                    Haptics.perform(this)
+                } else if (gesture != EdgeGesture.SWIPE_IN) {
                     promptAccessibilityNeeded()
                 }
             }
@@ -2702,27 +2809,29 @@ class EdgePanelService : Service() {
     }
 
     private fun openLastApp() {
-        if (!UsageStore(this).hasUsageAccess()) {
-            openControls("lastapp")
-            return
-        }
         val cached = cachedPreviousTarget
         if (cached != null) {
             cachedPreviousTarget = null
             cachedPreviousIcon = null
+            LastAppNavigator.recordManualSwitch(null, cached.packageName)
             runCatching { startOverlayActivity(cached.launchIntent) }.onFailure {
                 Toast.makeText(this, "Android no permitió abrir la aplicación anterior", Toast.LENGTH_SHORT).show()
             }
             return
         }
         gestureScope.launch {
-            val previous = withContext(Dispatchers.IO) {
-                runCatching { LastAppNavigator.previousApp(this@EdgePanelService) }.getOrNull()
+            val target = withContext(Dispatchers.IO) {
+                runCatching { LastAppNavigator.previousAppInfo(this@EdgePanelService) }.getOrNull()
             }
-            if (previous == null) {
+            if (target != null) {
+                LastAppNavigator.recordManualSwitch(null, target.packageName)
+                runCatching { startOverlayActivity(target.launchIntent) }.onFailure {
+                    Toast.makeText(this@EdgePanelService, "Android no permitió abrir la aplicación anterior", Toast.LENGTH_SHORT).show()
+                }
+            } else if (!UsageStore(this@EdgePanelService).hasUsageAccess() && !SplitScreenService.isRunning()) {
+                openControls("lastapp")
+            } else {
                 Toast.makeText(this@EdgePanelService, "No hay una aplicación anterior disponible en el historial", Toast.LENGTH_SHORT).show()
-            } else runCatching { startOverlayActivity(previous) }.onFailure {
-                Toast.makeText(this@EdgePanelService, "Android no permitió abrir la aplicación anterior", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -2877,7 +2986,8 @@ class EdgePanelService : Service() {
     }
 
     private fun setHandleVisible(visible: Boolean) {
-        if (!visible) {
+        val effectiveVisible = visible && !isPausedForPrivacy
+        if (!effectiveVisible) {
             gestureHandler.removeCallbacks(collapseAlertRunnable)
             gestureHandler.removeCallbacks(islandAlertTimeoutRunnable)
             gestureHandler.removeCallbacks(islandExpandTimeoutRunnable)
@@ -2886,7 +2996,7 @@ class EdgePanelService : Service() {
             islandHubExpanded = false
             islandNotificationExpanded = false
             handleView?.collapseToIdle { setOverlayExpanded(false) }
-            if (calibrationMode != IslandCalibrationMode.OFF) {
+            if (!isPausedForPrivacy && calibrationMode != IslandCalibrationMode.OFF) {
                 refreshIslandIdleState()
             } else {
                 renderIsland(IslandDisplayState(mode = IslandMode.HIDDEN))
@@ -2894,7 +3004,34 @@ class EdgePanelService : Service() {
         } else {
             refreshIslandIdleState()
         }
-        handleView?.visibility = if (visible) View.VISIBLE else View.GONE
+        handleView?.visibility = if (effectiveVisible) View.VISIBLE else View.GONE
+    }
+
+    private fun applyPrivacyPauseState(paused: Boolean) {
+        isPausedForPrivacy = paused
+        if (paused) {
+            gestureHandler.removeCallbacks(autoOpenUnlockRunnable)
+            gestureHandler.removeCallbacks(collapseAlertRunnable)
+            gestureHandler.removeCallbacks(islandAlertTimeoutRunnable)
+            gestureHandler.removeCallbacks(islandExpandTimeoutRunnable)
+            gestureHandler.removeCallbacks(islandLiveTickRunnable)
+            gestureHandler.removeCallbacks(mediaPauseHideRunnable)
+            gestureHandler.removeCallbacks(holdAction)
+            hideNotificationPreviewPopup()
+            floatingWidget.close()
+            floatingBubble.setSuppressed(true)
+            removeDynamicIsland()
+            removeHandle()
+        } else {
+            if (Prefs.isPanelEnabled(this)) {
+                addHandle()
+                setupDynamicIsland()
+            }
+            setHandleVisible(!hostUiVisible && !panelUiVisible)
+            floatingBubble.setSuppressed(hostUiVisible || panelUiVisible)
+            floatingBubble.sync()
+        }
+        updateForegroundNotification()
     }
 
     private fun maxOffset(): Int {
@@ -2928,24 +3065,62 @@ class EdgePanelService : Service() {
         }
     }
 
-    private fun startForegroundNotification() {
+    private fun buildForegroundNotification(): Notification {
         val contentIntent = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val togglePauseIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, EdgePanelService::class.java).setAction(ACTION_TOGGLE_PAUSE),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(getString(R.string.notification_title))
-            .setContentText(getString(R.string.notification_text))
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
+
+        if (isPausedForPrivacy) {
+            builder
+                .setContentTitle("Nexo en pausa (Modo bancos)")
+                .setContentText("Overlays ocultos. Toca Reanudar al salir de tu banco.")
+                .addAction(0, "Reanudar", togglePauseIntent)
+            if (SplitScreenService.isRunning()) {
+                val accIntent = PendingIntent.getActivity(
+                    this,
+                    2,
+                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(0, "Accesibilidad", accIntent)
+            }
+        } else {
+            builder
+                .setContentTitle(getString(R.string.notification_title))
+                .setContentText(getString(R.string.notification_text))
+                .addAction(0, "Pausar", togglePauseIntent)
+        }
+
+        return builder.build()
+    }
+
+    private fun updateForegroundNotification() {
+        runCatching {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(NOTIFICATION_ID, buildForegroundNotification())
+        }
+    }
+
+    private fun startForegroundNotification() {
+        val notification = buildForegroundNotification()
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -2960,12 +3135,15 @@ class EdgePanelService : Service() {
         private const val CHANNEL_ID = "nexo_edge_panel"
         private const val NOTIFICATION_ID = 42
         const val ACTION_STOP = "com.stree.nexo.action.STOP_PANEL"
+        const val ACTION_TOGGLE_PAUSE = "com.stree.nexo.action.TOGGLE_PAUSE"
+        const val ACTION_OPEN_ACCESSIBILITY = "com.stree.nexo.action.OPEN_ACCESSIBILITY"
+        private const val EXTRA_PAUSED = "paused"
         private const val ACTION_REFRESH = "com.stree.nexo.action.REFRESH_PANEL"
         private const val ACTION_SYNC_BUBBLE = "com.stree.nexo.action.SYNC_FLOATING_BUBBLE"
         private const val ACTION_WIDGET = "com.stree.nexo.action.SHOW_WIDGET"
 
         /** Tiempo con el dedo quieto para ejecutar el gesto Jalar y sostener. */
-        private const val HOLD_DELAY_MS = 460L
+        private const val HOLD_DELAY_MS = 380L
 
         /** Tiempo que permanece iluminada la barra viva tras un evento. */
         private const val LIVE_ALERT_DURATION_MS = 4_000L
@@ -3029,6 +3207,9 @@ class EdgePanelService : Service() {
         private var instance: EdgePanelService? = null
 
         @Volatile
+        var isPausedForPrivacy: Boolean = false
+
+        @Volatile
         private var hostUiVisible = false
 
         @Volatile
@@ -3036,6 +3217,40 @@ class EdgePanelService : Service() {
 
         @Volatile
         private var calibrationMode: IslandCalibrationMode = IslandCalibrationMode.OFF
+
+        fun isPaused(): Boolean = isPausedForPrivacy
+
+        fun togglePause(context: Context) {
+            setPaused(context, !isPausedForPrivacy)
+        }
+
+        fun setPaused(context: Context, paused: Boolean) {
+            isPausedForPrivacy = paused
+            val running = instance
+            if (running != null) {
+                running.gestureHandler.post { running.applyPrivacyPauseState(paused) }
+                return
+            }
+            if (Settings.canDrawOverlays(context)) {
+                runCatching {
+                    ContextCompat.startForegroundService(
+                        context,
+                        Intent(context, EdgePanelService::class.java)
+                            .setAction(ACTION_TOGGLE_PAUSE)
+                            .putExtra(EXTRA_PAUSED, paused)
+                    )
+                }
+            }
+        }
+
+        fun onAccessibilityStateChanged(context: Context) {
+            instance?.let { service ->
+                service.gestureHandler.post {
+                    service.updateHandleGestureExclusion()
+                    service.updateForegroundNotification()
+                }
+            }
+        }
 
         fun setIslandCalibrationPreview(active: Boolean) {
             setIslandCalibrationMode(if (active) IslandCalibrationMode.IDLE else IslandCalibrationMode.OFF)
@@ -3096,8 +3311,8 @@ class EdgePanelService : Service() {
             panelUiVisible = open
             instance?.let { service ->
                 service.gestureHandler.post {
-                    service.setHandleVisible(!hostUiVisible && !panelUiVisible)
-                    service.floatingBubble.setSuppressed(hostUiVisible || panelUiVisible)
+                    service.setHandleVisible(!isPausedForPrivacy && !hostUiVisible && !panelUiVisible)
+                    service.floatingBubble.setSuppressed(isPausedForPrivacy || hostUiVisible || panelUiVisible)
                 }
             }
         }
@@ -3107,8 +3322,8 @@ class EdgePanelService : Service() {
             hostUiVisible = !visible
             instance?.let { service ->
                 service.gestureHandler.post {
-                    service.setHandleVisible(!hostUiVisible && !panelUiVisible)
-                    service.floatingBubble.setSuppressed(hostUiVisible || panelUiVisible)
+                    service.setHandleVisible(!isPausedForPrivacy && !hostUiVisible && !panelUiVisible)
+                    service.floatingBubble.setSuppressed(isPausedForPrivacy || hostUiVisible || panelUiVisible)
                 }
             }
         }
@@ -3117,11 +3332,14 @@ class EdgePanelService : Service() {
             val running = instance
             if (running != null) {
                 running.gestureHandler.post {
-                    running.floatingBubble.setSuppressed(hostUiVisible || panelUiVisible)
-                    running.floatingBubble.sync()
+                    running.floatingBubble.setSuppressed(isPausedForPrivacy || hostUiVisible || panelUiVisible)
+                    if (!isPausedForPrivacy) {
+                        running.floatingBubble.sync()
+                    }
                 }
                 return
             }
+            if (isPausedForPrivacy) return
             if (Prefs.floatingBubbleEnabled(context) &&
                 Settings.canDrawOverlays(context) &&
                 FloatingWindowRegistry.entries.value.isNotEmpty()
