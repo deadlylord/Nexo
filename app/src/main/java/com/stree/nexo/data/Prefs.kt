@@ -781,7 +781,85 @@ object Prefs {
         }
         prefs(context).edit().putString("recent_artist_mixes", array.toString()).apply()
     }
+
+    fun soundProfiles(context: Context): List<SoundProfile> = runCatching {
+        val raw = prefs(context).getString("sound_profiles", "[]").orEmpty()
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val name = obj.optString("name").trim()
+                if (id.isEmpty() || name.isEmpty()) continue
+                val ringerMode = when (obj.optString("ringerMode").uppercase()) {
+                    "SILENT" -> android.media.AudioManager.RINGER_MODE_SILENT
+                    "VIBRATE" -> android.media.AudioManager.RINGER_MODE_VIBRATE
+                    "NORMAL" -> android.media.AudioManager.RINGER_MODE_NORMAL
+                    else -> obj.optInt("ringerMode", android.media.AudioManager.RINGER_MODE_NORMAL)
+                }
+                add(
+                    SoundProfile(
+                        id = id,
+                        name = name,
+                        ringerMode = ringerMode,
+                        musicVol = obj.optInt("musicVol", 0).coerceAtLeast(0),
+                        ringVol = obj.optInt("ringVol", 0).coerceAtLeast(0),
+                        alarmVol = obj.optInt("alarmVol", 0).coerceAtLeast(0)
+                    )
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    fun saveSoundProfile(context: Context, profile: SoundProfile): List<SoundProfile> {
+        val cleanName = profile.name.trim()
+        if (cleanName.isEmpty()) return soundProfiles(context)
+        val normalized = profile.copy(name = cleanName)
+        val current = soundProfiles(context).filterNot {
+            it.id == normalized.id || it.name.equals(cleanName, ignoreCase = true)
+        }
+        val updated = (current + normalized).takeLast(12)
+        persistSoundProfiles(context, updated)
+        return updated
+    }
+
+    fun deleteSoundProfile(context: Context, id: String): List<SoundProfile> {
+        val updated = soundProfiles(context).filterNot { it.id == id }
+        persistSoundProfiles(context, updated)
+        return updated
+    }
+
+    private fun persistSoundProfiles(context: Context, profiles: List<SoundProfile>) {
+        val array = JSONArray()
+        profiles.forEach { item ->
+            val modeName = when (item.ringerMode) {
+                android.media.AudioManager.RINGER_MODE_SILENT -> "SILENT"
+                android.media.AudioManager.RINGER_MODE_VIBRATE -> "VIBRATE"
+                else -> "NORMAL"
+            }
+            array.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("name", item.name)
+                    put("ringerMode", modeName)
+                    put("musicVol", item.musicVol)
+                    put("ringVol", item.ringVol)
+                    put("alarmVol", item.alarmVol)
+                }
+            )
+        }
+        prefs(context).edit().putString("sound_profiles", array.toString()).apply()
+    }
 }
+
+data class SoundProfile(
+    val id: String,
+    val name: String,
+    val ringerMode: Int,
+    val musicVol: Int,
+    val ringVol: Int,
+    val alarmVol: Int
+)
 
 data class PinnedPlaylist(
     val id: String,

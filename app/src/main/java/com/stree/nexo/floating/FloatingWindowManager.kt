@@ -195,6 +195,39 @@ object FloatingWindowRegistry {
     }
 
     /**
+     * Respaldo real de pantalla dividida mediante dos ventanas freeform acopladas
+     * verticalmente (mitad superior + mitad inferior) cuando la acción global
+     * del sistema no está disponible.
+     */
+    fun openDualSplitFreeform(
+        context: Context,
+        firstPackage: String,
+        secondPackage: String
+    ): Boolean {
+        if (firstPackage.isBlank() || secondPackage.isBlank()) return false
+        val appContext = context.applicationContext
+        val topBounds = computeSlotBounds(appContext, FloatingDockLayout.SPLIT_VERTICAL, 0, 2)
+        val bottomBounds = computeSlotBounds(appContext, FloatingDockLayout.SPLIT_VERTICAL, 1, 2)
+        val firstLaunched = ItemLauncher.launchPackageFloatingInBounds(
+            context = appContext,
+            packageName = firstPackage,
+            bounds = topBounds,
+            registerInDock = true
+        )
+        if (!firstLaunched) return false
+        _activeLayout.value = FloatingDockLayout.SPLIT_VERTICAL
+        mainHandler.postDelayed({
+            ItemLauncher.launchPackageFloatingInBounds(
+                context = appContext,
+                packageName = secondPackage,
+                bounds = bottomBounds,
+                registerInDock = true
+            )
+        }, 220L)
+        return true
+    }
+
+    /**
      * Calcula el rectángulo exacto de un slot dentro de la zona segura de pantalla.
      */
     fun computeSlotBounds(

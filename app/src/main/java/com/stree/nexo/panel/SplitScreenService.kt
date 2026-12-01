@@ -26,6 +26,8 @@ class SplitScreenService : AccessibilityService() {
     private val observedOpenPkgs = mutableSetOf<String>()
     private val pendingMinimizeChecks = mutableMapOf<String, Runnable>()
     private var lastForegroundPackage: String? = null
+    private var pendingFirstPackage: String? = null
+    private var pendingSecondPackage: String? = null
     private var secondIntent: Intent? = null
     private var secondDelayMs: Long = SECOND_DELAY_MS
     private var waitingFor: String? = null
@@ -241,12 +243,19 @@ class SplitScreenService : AccessibilityService() {
      * Si la acción global no está disponible, se ofrece el modo asistido
      * desde Recientes en lugar de fallar en silencio.
      */
-    private fun prepare(firstPackage: String, second: Intent, delayMs: Long): Boolean {
+    private fun prepare(
+        firstPackage: String,
+        secondPackage: String,
+        second: Intent,
+        delayMs: Long
+    ): Boolean {
         if (busy) {
             notifyUser("Espera a que termine de abrirse la pareja actual.")
             return false
         }
         busy = true
+        pendingFirstPackage = firstPackage
+        pendingSecondPackage = secondPackage
         secondIntent = Intent(second)
         secondDelayMs = delayMs.coerceIn(400L, 1_500L)
         waitingFor = firstPackage
@@ -279,17 +288,17 @@ class SplitScreenService : AccessibilityService() {
         }.getOrDefault(false)
 
         if (!split) {
-            val second = secondIntent
-            if (second != null) {
-                runCatching {
-                    startActivity(
-                        Intent(second).addFlags(
-                            Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
-                                Intent.FLAG_ACTIVITY_TASK_ON_HOME
-                        )
-                    )
-                }.onFailure { notifyUser("No se pudo abrir la segunda app.") }
+            val firstPkg = pendingFirstPackage
+            val secondPkg = pendingSecondPackage
+            val freeformOpened = !firstPkg.isNullOrBlank() &&
+                !secondPkg.isNullOrBlank() &&
+                com.stree.nexo.floating.FloatingWindowRegistry.openDualSplitFreeform(
+                    applicationContext,
+                    firstPkg,
+                    secondPkg
+                )
+            if (!freeformOpened) {
+                launchSecond()
             }
             clearPending()
             return
@@ -322,6 +331,8 @@ class SplitScreenService : AccessibilityService() {
         fallback = null
         settleRunnable = null
         secondRunnable = null
+        pendingFirstPackage = null
+        pendingSecondPackage = null
         secondIntent = null
         secondDelayMs = SECOND_DELAY_MS
         waitingFor = null
@@ -430,6 +441,14 @@ class SplitScreenService : AccessibilityService() {
             val second = resolveAppIntent(context, secondPackage, secondClass) ?: return false
             val service = instance
             if (service == null) {
+                if (com.stree.nexo.floating.FloatingWindowRegistry.openDualSplitFreeform(
+                        context,
+                        firstPackage,
+                        secondPackage
+                    )
+                ) {
+                    return true
+                }
                 return com.stree.nexo.SplitScreenActivity.launch(
                     context = context,
                     firstPackage = firstPackage,
@@ -439,7 +458,7 @@ class SplitScreenService : AccessibilityService() {
                     delay = delayMs
                 )
             }
-            if (!service.prepare(firstPackage, second, delayMs)) return false
+            if (!service.prepare(firstPackage, secondPackage, second, delayMs)) return false
             val launched = ItemLauncher.launchIntentFullscreen(context, first)
             if (!launched) {
                 service.clearPending()

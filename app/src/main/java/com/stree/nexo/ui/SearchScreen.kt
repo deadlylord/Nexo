@@ -27,8 +27,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,6 +41,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -82,8 +88,10 @@ import androidx.compose.ui.graphics.SolidColor
 import com.stree.nexo.QuickClipActivity
 import com.stree.nexo.data.PanelPage
 import com.stree.nexo.panel.SplitScreenService
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -165,8 +173,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -1426,7 +1437,9 @@ fun SearchPanel(
     val themeRevision = Prefs.themeRevision
     val panelStyle = remember(themeRevision) { Prefs.panelStyle(context) }
     val panelLight = remember(themeRevision) { Prefs.panelLightBackground(context) }
-    val themeSpec = remember(panelStyle, panelLight) { panelStyle.visualSpec(light = panelLight) }
+    val themeSpec = remember(panelStyle, panelLight, themeRevision) {
+        panelStyle.visualSpec(context, light = panelLight)
+    }
     val iconBrush = remember(themeSpec) { themeSpec.actionIconBrush }
 
     val scrimInteraction = remember { MutableInteractionSource() }
@@ -1868,6 +1881,8 @@ fun SearchPanel(
                                     query = state.query,
                                     imeOpen = imeOpen,
                                     activePillColor = themeSpec.primary.copy(alpha = 0.16f),
+                                    primaryColor = themeSpec.primary,
+                                    secondaryColor = themeSpec.secondary,
                                     iconBrush = iconBrush,
                                     onTogglePlayPause = togglePlayPause,
                                     onOpenMusicApp = openPlayingMusicApp,
@@ -2005,6 +2020,8 @@ private fun PanelFooter(
     query: String,
     imeOpen: Boolean,
     activePillColor: Color,
+    primaryColor: Color,
+    secondaryColor: Color,
     iconBrush: Brush,
     onTogglePlayPause: () -> Unit,
     onOpenMusicApp: () -> Unit,
@@ -2018,12 +2035,32 @@ private fun PanelFooter(
     val context = LocalContext.current
     val hasQuery = query.isNotEmpty()
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 4.dp, vertical = 1.dp)
+            .clip(RoundedCornerShape(16.dp))
     ) {
+        AnimatedVisibility(
+            visible = isPlaying,
+            enter = fadeIn(tween(320)),
+            exit = fadeOut(tween(240)),
+            modifier = Modifier.matchParentSize()
+        ) {
+            FooterSoundWaveCanvas(
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                activePillColor = activePillColor,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 1.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -2185,6 +2222,138 @@ private fun PanelFooter(
                 tint = Color.White
             )
         }
+        }
+    }
+}
+
+@Composable
+private fun FooterSoundWaveCanvas(
+    primaryColor: Color,
+    secondaryColor: Color,
+    activePillColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "footerSoundWave")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wavePhase"
+    )
+    val drift by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "waveDrift"
+    )
+    val wavePath1 = remember { Path() }
+    val wavePath2 = remember { Path() }
+    val wavePath3 = remember { Path() }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 1f || h <= 1f) return@Canvas
+
+        // Resplandor ambiental inferior sutil
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    activePillColor.copy(alpha = 0.24f),
+                    primaryColor.copy(alpha = 0.14f)
+                )
+            )
+        )
+
+        // Barras armónicas sutiles detrás de los botones
+        val barCount = 18
+        val stepX = w / (barCount + 1)
+        val centerY = h * 0.56f
+        val maxBarHalfH = h * 0.30f
+        for (i in 0 until barCount) {
+            val t = (i + 1).toFloat() / (barCount + 1)
+            val envelope = sin(t * PI).toFloat()
+            val mod = 0.35f + 0.65f * abs(sin(phase * 1.2f + i * 0.62f + drift * 0.4f)).toFloat()
+            val halfH = (maxBarHalfH * envelope * mod).coerceAtLeast(2f)
+            val x = stepX * (i + 1)
+            val barColor = if (i % 2 == 0) primaryColor else secondaryColor
+            drawLine(
+                color = barColor.copy(alpha = 0.16f),
+                start = Offset(x, centerY - halfH),
+                end = Offset(x, centerY + halfH),
+                strokeWidth = 2.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
+
+        // Tres ondas senoidales fluidas superpuestas con envolvente suave en los extremos
+        val samples = 48
+        val dx = w / samples
+        wavePath1.reset()
+        wavePath2.reset()
+        wavePath3.reset()
+        for (i in 0..samples) {
+            val x = i * dx
+            val t = i.toFloat() / samples
+            val env = sin(t * PI).toFloat()
+            val y1 = h * 0.58f + sin(t * 2.0 * PI * 1.8 + phase).toFloat() * h * 0.22f * env
+            val y2 = h * 0.55f + sin(t * 2.0 * PI * 2.4 - phase * 1.25f + drift).toFloat() * h * 0.17f * env
+            val y3 = h * 0.62f + sin(t * 2.0 * PI * 1.3 + phase * 0.85f + 1.4).toFloat() * h * 0.14f * env
+            if (i == 0) {
+                wavePath1.moveTo(x, y1)
+                wavePath2.moveTo(x, y2)
+                wavePath3.moveTo(x, y3)
+            } else {
+                wavePath1.lineTo(x, y1)
+                wavePath2.lineTo(x, y2)
+                wavePath3.lineTo(x, y3)
+            }
+        }
+
+        drawPath(
+            path = wavePath3,
+            brush = Brush.horizontalGradient(
+                listOf(
+                    Color.Transparent,
+                    primaryColor.copy(alpha = 0.26f),
+                    secondaryColor.copy(alpha = 0.24f),
+                    Color.Transparent
+                )
+            ),
+            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+        )
+        drawPath(
+            path = wavePath2,
+            brush = Brush.horizontalGradient(
+                listOf(
+                    Color.Transparent,
+                    secondaryColor.copy(alpha = 0.34f),
+                    primaryColor.copy(alpha = 0.30f),
+                    Color.Transparent
+                )
+            ),
+            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+        )
+        drawPath(
+            path = wavePath1,
+            brush = Brush.horizontalGradient(
+                listOf(
+                    Color.Transparent,
+                    primaryColor.copy(alpha = 0.42f),
+                    Color.White.copy(alpha = 0.28f),
+                    secondaryColor.copy(alpha = 0.38f),
+                    Color.Transparent
+                )
+            ),
+            style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+        )
     }
 }
 

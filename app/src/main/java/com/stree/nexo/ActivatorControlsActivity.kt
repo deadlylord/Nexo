@@ -1,5 +1,6 @@
 package com.stree.nexo
 
+import android.content.Intent
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,13 +20,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stree.nexo.data.Haptics
 import com.stree.nexo.data.PanelSide
@@ -122,6 +128,22 @@ class ActivatorControlsActivity : ComponentActivity() {
                                 delay(PanelMotion.EXIT_DURATION_MS.toLong())
                                 finishNoSystemAnimation()
                             }
+                        }
+                    }
+
+                    val returnToPanel: () -> Unit = {
+                        if (!closing) {
+                            closing = true
+                            Haptics.perform(this@ActivatorControlsActivity)
+                            runCatching {
+                                startActivity(
+                                    Intent(this@ActivatorControlsActivity, SearchActivity::class.java).apply {
+                                        action = "com.stree.nexo.OPEN_PANEL"
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                )
+                            }
+                            finishNoSystemAnimation()
                         }
                     }
 
@@ -215,14 +237,55 @@ class ActivatorControlsActivity : ComponentActivity() {
                                                     onClick = {}
                                                 )
                                         ) {
-                                            if (pageTitle != null) {
-                                                Text(
-                                                    text = pageTitle,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = themeSpec.onSurface,
-                                                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 2.dp)
-                                                )
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 12.dp, end = 10.dp, top = 8.dp, bottom = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                if (pageTitle != null) {
+                                                    Text(
+                                                        text = pageTitle,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = themeSpec.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                } else {
+                                                    Spacer(Modifier.weight(1f))
+                                                }
+                                                Surface(
+                                                    onClick = returnToPanel,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = themeSpec.primary.copy(alpha = 0.14f),
+                                                    border = BorderStroke(
+                                                        0.8.dp,
+                                                        themeSpec.primary.copy(alpha = 0.36f)
+                                                    )
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                                            contentDescription = "Volver al panel",
+                                                            modifier = Modifier.size(13.dp).gradientTint(iconBrush),
+                                                            tint = Color.White
+                                                        )
+                                                        Text(
+                                                            text = "Volver al panel",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = themeSpec.onSurface,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
                                             }
                                             Box(Modifier.weight(1f).fillMaxWidth()) {
                                                 ControlPanelPage(

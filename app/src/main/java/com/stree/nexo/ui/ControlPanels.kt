@@ -55,16 +55,23 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.ui.text.style.TextOverflow
 import com.stree.nexo.QuickClipActivity
 import com.stree.nexo.R
 import com.stree.nexo.data.Haptics
 import com.stree.nexo.data.Prefs
+import com.stree.nexo.data.SoundProfile
 import com.stree.nexo.panel.EdgePanelService
 import com.stree.nexo.panel.SilenceResult
 import com.stree.nexo.panel.SoundControl
+import com.stree.nexo.ui.theme.ThemeVisualSpec
 import com.stree.nexo.ui.theme.visualSpec
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Calendar
+import java.util.UUID
 import kotlin.math.roundToInt
 
 /** The same controls are embedded in carousel pages and opened by activator gestures. */
@@ -85,7 +92,7 @@ internal fun ControlPanelPage(
 
     val themeRevision = Prefs.themeRevision
     val themeSpec = remember(themeRevision) {
-        Prefs.panelStyle(context).visualSpec(light = Prefs.panelLightBackground(context))
+        Prefs.panelStyle(context).visualSpec(context, light = Prefs.panelLightBackground(context))
     }
     val iconBrush = remember(themeSpec) { themeSpec.actionIconBrush }
 
@@ -124,6 +131,15 @@ internal fun ControlPanelPage(
                     revision = revision,
                     iconBrush = iconBrush
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+                SoundProfilesSection(
+                    themeSpec = themeSpec,
+                    iconBrush = iconBrush,
+                    onProfileApplied = { revision++ }
+                )
             }
         }
 
@@ -150,7 +166,8 @@ internal fun ControlPanelPage(
         else -> {
             val audio = remember(context) { context.getSystemService(AudioManager::class.java) }
             var showTimerPicker by remember { mutableStateOf(false) }
-            var customMinutes by remember { mutableIntStateOf(45) }
+            var showExactDurationDialog by remember { mutableStateOf(false) }
+            var customMinutes by remember { mutableIntStateOf(60) }
             var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
             val silentUntil = remember(revision, nowMillis) { Prefs.silentUntilMillis(context) }
@@ -191,6 +208,26 @@ internal fun ControlPanelPage(
                 context.openControlPermission(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
             }
 
+            fun scheduleAlarmInMinutes(minutesFromNow: Int) {
+                Haptics.perform(context)
+                val cal = Calendar.getInstance().apply {
+                    add(Calendar.MINUTE, minutesFromNow.coerceAtLeast(1))
+                }
+                val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_HOUR, cal.get(Calendar.HOUR_OF_DAY))
+                    putExtra(AlarmClock.EXTRA_MINUTES, cal.get(Calendar.MINUTE))
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(intent) }
+                    .onSuccess {
+                        context.controlMessage("Alarma en ${formatDuration(minutesFromNow)}")
+                    }
+                    .onFailure {
+                        context.controlMessage("No se encontró una app de reloj o alarmas")
+                    }
+            }
+
             fun applyTimedSilence(minutes: Int) {
                 Haptics.perform(context)
                 scope.launch {
@@ -198,6 +235,7 @@ internal fun ControlPanelPage(
                         SilenceResult.SILENCED -> {
                             nowMillis = System.currentTimeMillis()
                             showTimerPicker = false
+                            showExactDurationDialog = false
                             revision++
                             context.controlMessage("En silencio por ${formatDuration(minutes)}")
                         }
@@ -408,12 +446,13 @@ internal fun ControlPanelPage(
                         }
                     }
                 } else {
-                    // Selector rápido de duración: 15 min, 30 min, 1 hora o personalizado
+                    // Selector rápido de duración: minutos, horas, exacto y alarma rápida
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
                             .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -458,23 +497,48 @@ internal fun ControlPanelPage(
                             }
                         }
 
-                        // Opciones rápidas: 15 min, 30 min, 1 hora
+                        // Presets cortos en minutos
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf(15 to "15 m", 30 to "30 m", 60 to "1 h").forEach { (mins, label) ->
+                            listOf(15 to "15 m", 30 to "30 m", 45 to "45 m").forEach { (mins, label) ->
                                 Surface(
                                     onClick = { applyTimedSilence(mins) },
-                                    modifier = Modifier.weight(1f).height(42.dp),
-                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = idleBg,
+                                    border = BorderStroke(0.8.dp, idleBorder)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = themeSpec.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Presets rápidos en horas
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(60 to "1 h", 120 to "2 h", 240 to "4 h", 480 to "8 h").forEach { (mins, label) ->
+                                Surface(
+                                    onClick = { applyTimedSilence(mins) },
+                                    modifier = Modifier.weight(1f).height(36.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     color = idleBg,
                                     border = BorderStroke(0.9.dp, activeBorder.copy(alpha = 0.45f))
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Text(
                                             text = label,
-                                            style = MaterialTheme.typography.labelLarge,
+                                            style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = themeSpec.onSurface
                                         )
@@ -485,7 +549,7 @@ internal fun ControlPanelPage(
 
                         // Duración personalizada con botones - / + y confirmar
                         Surface(
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            modifier = Modifier.fillMaxWidth().height(42.dp),
                             shape = RoundedCornerShape(14.dp),
                             color = idleBg,
                             border = BorderStroke(0.8.dp, idleBorder)
@@ -498,10 +562,10 @@ internal fun ControlPanelPage(
                                 IconButton(
                                     onClick = {
                                         Haptics.perform(context)
-                                        val step = if (customMinutes > 60) 15 else 5
+                                        val step = if (customMinutes > 60) 30 else 5
                                         customMinutes = (customMinutes - step).coerceAtLeast(5)
                                     },
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(Icons.Filled.Remove, "Menos tiempo", Modifier.size(18.dp))
                                 }
@@ -514,16 +578,16 @@ internal fun ControlPanelPage(
                                 IconButton(
                                     onClick = {
                                         Haptics.perform(context)
-                                        val step = if (customMinutes >= 60) 15 else 5
-                                        customMinutes = (customMinutes + step).coerceAtMost(480)
+                                        val step = if (customMinutes >= 60) 30 else 5
+                                        customMinutes = (customMinutes + step).coerceAtMost(1_440)
                                     },
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(Icons.Filled.Add, "Más tiempo", Modifier.size(18.dp))
                                 }
                                 Surface(
                                     onClick = { applyTimedSilence(customMinutes) },
-                                    modifier = Modifier.size(34.dp),
+                                    modifier = Modifier.size(32.dp),
                                     shape = CircleShape,
                                     color = activeBg,
                                     border = BorderStroke(1.dp, activeBorder)
@@ -532,17 +596,370 @@ internal fun ControlPanelPage(
                                         Icon(
                                             imageVector = Icons.Filled.Check,
                                             contentDescription = "Activar silencio",
-                                            modifier = Modifier.size(18.dp).gradientTint(iconBrush),
+                                            modifier = Modifier.size(17.dp).gradientTint(iconBrush),
                                             tint = Color.White
                                         )
                                     }
                                 }
                             }
                         }
+
+                        // Acciones avanzadas: diálogo exacto h:m y alarma rápida en X tiempo
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                onClick = {
+                                    Haptics.perform(context)
+                                    showExactDurationDialog = true
+                                },
+                                modifier = Modifier.weight(1f).height(34.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = idleBg,
+                                border = BorderStroke(0.8.dp, idleBorder)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "Horas y min",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = themeSpec.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { scheduleAlarmInMinutes(customMinutes) },
+                                modifier = Modifier.weight(1f).height(34.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                color = activeBg,
+                                border = BorderStroke(0.8.dp, activeBorder.copy(alpha = 0.55f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Alarm,
+                                        contentDescription = "Crear alarma",
+                                        modifier = Modifier.size(14.dp).gradientTint(iconBrush),
+                                        tint = Color.White
+                                    )
+                                    Text(
+                                        text = "Alarma ${formatCompactDuration(customMinutes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = themeSpec.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showExactDurationDialog) {
+                ExactHoursMinutesDialog(
+                    initialHours = (customMinutes / 60).coerceIn(0, 23),
+                    initialMinutes = (customMinutes % 60).coerceIn(0, 55),
+                    onDismiss = { showExactDurationDialog = false },
+                    onSilence = { totalMins ->
+                        customMinutes = totalMins
+                        applyTimedSilence(totalMins)
+                    },
+                    onSetAlarm = { totalMins ->
+                        customMinutes = totalMins
+                        showExactDurationDialog = false
+                        scheduleAlarmInMinutes(totalMins)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExactHoursMinutesDialog(
+    initialHours: Int,
+    initialMinutes: Int,
+    onDismiss: () -> Unit,
+    onSilence: (Int) -> Unit,
+    onSetAlarm: (Int) -> Unit
+) {
+    var hours by remember { mutableIntStateOf(initialHours) }
+    var minutes by remember { mutableIntStateOf(initialMinutes) }
+    val totalMinutes = (hours * 60 + minutes).coerceAtLeast(1)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Duración exacta") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Horas", style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { hours = (hours - 1).coerceAtLeast(0) }) {
+                            Icon(Icons.Filled.Remove, "Menos horas")
+                        }
+                        Text(
+                            text = "$hours h",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        IconButton(onClick = { hours = (hours + 1).coerceAtMost(23) }) {
+                            Icon(Icons.Filled.Add, "Más horas")
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Minutos", style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { minutes = (minutes - 5).coerceAtLeast(0) }) {
+                            Icon(Icons.Filled.Remove, "Menos minutos")
+                        }
+                        Text(
+                            text = "$minutes m",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        IconButton(onClick = { minutes = (minutes + 5).coerceAtMost(55) }) {
+                            Icon(Icons.Filled.Add, "Más minutos")
+                        }
+                    }
+                }
+                Text(
+                    text = "Total: ${formatDuration(totalMinutes)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSilence(totalMinutes) }) {
+                Text("Silenciar")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { onSetAlarm(totalMinutes) }) {
+                    Text("Alarma")
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Cancelar")
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun SoundProfilesSection(
+    themeSpec: ThemeVisualSpec,
+    iconBrush: Brush,
+    onProfileApplied: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val audio = remember(context) { context.getSystemService(AudioManager::class.java) }
+    var profiles by remember { mutableStateOf(Prefs.soundProfiles(context)) }
+    var showSaveDialog by remember { mutableStateOf(false) }
+    var profileName by remember { mutableStateOf("") }
+
+    fun applyProfile(profile: SoundProfile) {
+        Haptics.perform(context)
+        scope.launch {
+            SoundControl.cancelTimedSilence(context)
+            when (profile.ringerMode) {
+                AudioManager.RINGER_MODE_SILENT -> {
+                    when (SoundControl.silenceWithoutRestrictingNotifications(context)) {
+                        SilenceResult.PERMISSION_REQUIRED -> {
+                            context.controlMessage("Activa Nexo en No molestar para aplicar el modo silencio")
+                            context.openControlPermission(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                        }
+                        else -> Unit
+                    }
+                }
+                AudioManager.RINGER_MODE_VIBRATE -> {
+                    SoundControl.enableVibrate(context)
+                }
+                else -> {
+                    SoundControl.restoreNormalSound(context)
+                }
+            }
+
+            fun setStreamClamped(stream: Int, target: Int) {
+                runCatching {
+                    val maxVol = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+                    val minVol = if (Build.VERSION.SDK_INT >= 28) audio.getStreamMinVolume(stream) else 0
+                    audio.setStreamVolume(stream, target.coerceIn(minVol, maxVol), 0)
+                }
+            }
+
+            setStreamClamped(AudioManager.STREAM_MUSIC, profile.musicVol)
+            if (profile.ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                setStreamClamped(AudioManager.STREAM_RING, profile.ringVol)
+            }
+            setStreamClamped(AudioManager.STREAM_ALARM, profile.alarmVol)
+            onProfileApplied()
+            context.controlMessage("Perfil \"${profile.name}\" aplicado")
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Perfiles de sonido",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = themeSpec.onSurface
+            )
+            Surface(
+                onClick = {
+                    Haptics.perform(context)
+                    profileName = ""
+                    showSaveDialog = true
+                },
+                shape = RoundedCornerShape(10.dp),
+                color = themeSpec.primary.copy(alpha = 0.16f),
+                border = BorderStroke(0.8.dp, themeSpec.primary.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.BookmarkAdd,
+                        contentDescription = "Guardar actual",
+                        modifier = Modifier.size(13.dp).gradientTint(iconBrush),
+                        tint = Color.White
+                    )
+                    Text(
+                        text = "Guardar actual",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = themeSpec.onSurface
+                    )
+                }
+            }
+        }
+
+        if (profiles.isEmpty()) {
+            Text(
+                text = "Guarda tu volumen y modo actual para aplicarlo con un toque.",
+                style = MaterialTheme.typography.labelSmall,
+                color = themeSpec.onSurfaceVariant
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                profiles.forEach { profile ->
+                    Surface(
+                        onClick = { applyProfile(profile) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = themeSpec.surfaceVariant.copy(alpha = 0.42f),
+                        border = BorderStroke(0.8.dp, themeSpec.outlineVariant.copy(alpha = 0.35f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = profile.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = themeSpec.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(
+                                onClick = {
+                                    Haptics.perform(context)
+                                    profiles = Prefs.deleteSoundProfile(context, profile.id)
+                                },
+                                modifier = Modifier.size(20.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Eliminar perfil",
+                                    modifier = Modifier.size(13.dp),
+                                    tint = themeSpec.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showSaveDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveDialog = false },
+            title = { Text("Guardar perfil de sonido") },
+            text = {
+                OutlinedTextField(
+                    value = profileName,
+                    onValueChange = { profileName = it.take(24) },
+                    label = { Text("Nombre del perfil") },
+                    placeholder = { Text("Ej. Oficina, Casa, Noche") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = profileName.trim().isNotEmpty(),
+                    onClick = {
+                        val clean = profileName.trim()
+                        if (clean.isNotEmpty()) {
+                            val newProfile = SoundProfile(
+                                id = UUID.randomUUID().toString(),
+                                name = clean,
+                                ringerMode = audio.ringerMode,
+                                musicVol = audio.getStreamVolume(AudioManager.STREAM_MUSIC),
+                                ringVol = audio.getStreamVolume(AudioManager.STREAM_RING),
+                                alarmVol = audio.getStreamVolume(AudioManager.STREAM_ALARM)
+                            )
+                            profiles = Prefs.saveSoundProfile(context, newProfile)
+                            showSaveDialog = false
+                            context.controlMessage("Perfil \"$clean\" guardado")
+                        }
+                    }
+                ) {
+                    Text("Guardar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 

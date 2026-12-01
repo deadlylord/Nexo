@@ -65,6 +65,18 @@ internal fun PanelSurface(
         userOpacity.coerceIn(0.15f, 1.0f)
     }
     val shape = RoundedCornerShape(28.dp)
+    val isTranslucent = effectiveAlpha < 0.92f || (light && userOpacity < 0.98f)
+    val elevation = if (isTranslucent) {
+        0.dp
+    } else {
+        when (style) {
+            PanelStyle.LIQUID_GLASS -> 12.dp
+            PanelStyle.GLASS, PanelStyle.NEON -> 26.dp
+            else -> 22.dp
+        }
+    }
+    val sheenAlpha = (effectiveAlpha * 0.45f).coerceIn(0.05f, 0.45f)
+    val specularScale = (effectiveAlpha / 0.88f).coerceIn(0.18f, 1.0f)
 
     Surface(
         modifier = modifier.border(spec.borderWidthDp.dp, spec.borderBrush, shape),
@@ -72,11 +84,7 @@ internal fun PanelSurface(
         color = spec.surface.copy(alpha = effectiveAlpha),
         contentColor = spec.onSurface,
         tonalElevation = 0.dp,
-        shadowElevation = when (style) {
-            PanelStyle.LIQUID_GLASS -> 12.dp
-            PanelStyle.GLASS, PanelStyle.NEON -> 26.dp
-            else -> 22.dp
-        }
+        shadowElevation = elevation
     ) {
         val specularModifier = if (style == PanelStyle.LIQUID_GLASS) {
             Modifier.drawWithContent {
@@ -86,8 +94,8 @@ internal fun PanelSurface(
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.30f),
-                            Color(0xFF9BE7FF).copy(alpha = 0.10f),
+                            Color.White.copy(alpha = 0.30f * specularScale),
+                            Color(0xFF9BE7FF).copy(alpha = 0.10f * specularScale),
                             Color.Transparent
                         ),
                         center = Offset(size.width * 0.14f, size.height * 0.06f),
@@ -97,7 +105,7 @@ internal fun PanelSurface(
                 drawRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.28f),
+                            Color.White.copy(alpha = 0.28f * specularScale),
                             Color.Transparent
                         ),
                         start = Offset(0f, 0f),
@@ -107,8 +115,8 @@ internal fun PanelSurface(
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFFD9B8FF).copy(alpha = 0.14f),
-                            Color.White.copy(alpha = 0.12f),
+                            Color(0xFFD9B8FF).copy(alpha = 0.14f * specularScale),
+                            Color.White.copy(alpha = 0.12f * specularScale),
                             Color.Transparent
                         ),
                         center = Offset(size.width * 0.88f, size.height * 0.94f),
@@ -122,7 +130,7 @@ internal fun PanelSurface(
 
         Column(
             (if (wrapHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
-                .background(spec.sheenBrush)
+                .background(brush = spec.sheenBrush, alpha = sheenAlpha)
                 .then(specularModifier),
             content = content
         )
