@@ -26,17 +26,6 @@ class SplitScreenActivity : Activity() {
         val delay = intent.getLongExtra(EXTRA_DELAY, DEFAULT_DELAY_MS)
             .coerceIn(300L, 3_000L)
 
-        if (firstPackage.isNotBlank() && secondPackage.isNotBlank() &&
-            com.stree.nexo.floating.FloatingWindowRegistry.openDualSplitFreeform(
-                this,
-                firstPackage,
-                secondPackage
-            )
-        ) {
-            finish()
-            return
-        }
-
         val first = resolveApp(firstPackage, firstClass)
         val second = resolveApp(secondPackage, secondClass)
         if (first == null || second == null) {

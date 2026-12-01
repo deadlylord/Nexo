@@ -4,13 +4,17 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import com.stree.nexo.data.LastAppNavigator
 import com.stree.nexo.search.ItemLauncher
+import kotlin.math.abs
 
 /**
  * Puente opcional para los atajos de dos apps.
@@ -34,6 +38,7 @@ class SplitScreenService : AccessibilityService() {
     private var fallback: Runnable? = null
     private var settleRunnable: Runnable? = null
     private var secondRunnable: Runnable? = null
+    private var recentsSplitRunnable: Runnable? = null
     private var busy = false
 
     override fun onServiceConnected() {
@@ -288,19 +293,7 @@ class SplitScreenService : AccessibilityService() {
         }.getOrDefault(false)
 
         if (!split) {
-            val firstPkg = pendingFirstPackage
-            val secondPkg = pendingSecondPackage
-            val freeformOpened = !firstPkg.isNullOrBlank() &&
-                !secondPkg.isNullOrBlank() &&
-                com.stree.nexo.floating.FloatingWindowRegistry.openDualSplitFreeform(
-                    applicationContext,
-                    firstPkg,
-                    secondPkg
-                )
-            if (!freeformOpened) {
-                launchSecond()
-            }
-            clearPending()
+            triggerNativeRecentsSplit()
             return
         }
 
@@ -312,6 +305,221 @@ class SplitScreenService : AccessibilityService() {
         secondRunnable = openSecond
         handler.postDelayed(openSecond, secondDelayMs)
     }
+
+    private fun scheduleRecentsStep(delayMs: Long, action: () -> Unit) {
+        recentsSplitRunnable?.let { handler.removeCallbacks(it) }
+        val step = Runnable {
+            recentsSplitRunnable = null
+            action()
+        }
+        recentsSplitRunnable = step
+        handler.postDelayed(step, delayMs)
+    }
+
+    private fun triggerNativeRecentsSplit() {
+        val recentsOpened = runCatching {
+            performGlobalAction(GLOBAL_ACTION_RECENTS)
+        }.getOrDefault(false)
+        if (!recentsOpened) {
+            clearPending()
+            return
+        }
+
+        scheduleRecentsStep(450L) {
+            val roots = collectAccessibilityRoots()
+            val directSplit = findSplitActionNode(roots)
+            if (directSplit != null) {
+                val clicked = runCatching {
+                    directSplit.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }.getOrDefault(false)
+                if (!clicked) {
+                    clearPending()
+                    return@scheduleRecentsStep
+                }
+                scheduleRecentsStep(480L) {
+                    launchSecond()
+                    clearPending()
+                }
+                return@scheduleRecentsStep
+            }
+
+            val firstAppLabel = pendingFirstPackage?.let { resolveAppLabel(it) }
+            val iconTarget = findRecentsAppIconNode(roots, firstAppLabel)
+            if (iconTarget == null) {
+                clearPending()
+                return@scheduleRecentsStep
+            }
+            val iconClicked = runCatching {
+                iconTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false)
+            if (!iconClicked) {
+                clearPending()
+                return@scheduleRecentsStep
+            }
+
+            scheduleRecentsStep(340L) {
+                val popupRoots = collectAccessibilityRoots()
+                val splitTarget = findSplitActionNode(popupRoots)
+                if (splitTarget == null) {
+                    clearPending()
+                    return@scheduleRecentsStep
+                }
+                val splitClicked = runCatching {
+                    splitTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }.getOrDefault(false)
+                if (!splitClicked) {
+                    clearPending()
+                    return@scheduleRecentsStep
+                }
+
+                scheduleRecentsStep(500L) {
+                    launchSecond()
+                    clearPending()
+                }
+            }
+        }
+    }
+
+    private fun collectAccessibilityRoots(): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>()
+        runCatching { rootInActiveWindow }
+            .getOrNull()
+            ?.let { roots.add(it) }
+        val allWindows = runCatching { windows }.getOrNull().orEmpty()
+        for (window in allWindows) {
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            if (roots.none { it == root }) {
+                roots.add(root)
+            }
+        }
+        return roots
+    }
+
+    private fun findSplitActionNode(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        for (root in roots) {
+            val match = findNodeRecursive(root) { node ->
+                val text = node.text?.toString().orEmpty()
+                val desc = node.contentDescription?.toString().orEmpty()
+                text.contains("divid", ignoreCase = true) ||
+                    text.contains("split", ignoreCase = true) ||
+                    desc.contains("divid", ignoreCase = true) ||
+                    desc.contains("split", ignoreCase = true)
+            }
+            if (match != null) {
+                val clickable = findClickableTarget(match)
+                if (clickable != null) return clickable
+            }
+        }
+        return null
+    }
+
+    private fun findRecentsAppIconNode(
+        roots: List<AccessibilityNodeInfo>,
+        firstAppLabel: String?
+    ): AccessibilityNodeInfo? {
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val screenH = dm.heightPixels.toFloat().coerceAtLeast(1f)
+        val minX = screenW * 0.30f
+        val maxX = screenW * 0.70f
+        val minY = screenH * 0.04f
+        val maxY = screenH * 0.26f
+        val centerScreenX = screenW * 0.5f
+
+        var bestById: AccessibilityNodeInfo? = null
+        var bestByIdDist = Float.MAX_VALUE
+        var bestByLabel: AccessibilityNodeInfo? = null
+        var bestByLabelDist = Float.MAX_VALUE
+        var bestByZone: AccessibilityNodeInfo? = null
+        var bestByZoneDist = Float.MAX_VALUE
+
+        val rect = Rect()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        for (root in roots) {
+            stack.addLast(root)
+            while (stack.isNotEmpty()) {
+                val node = stack.removeLast()
+                runCatching { node.getBoundsInScreen(rect) }
+                if (rect.width() > 0 && rect.height() > 0) {
+                    val cx = rect.exactCenterX()
+                    val cy = rect.exactCenterY()
+                    val inZone = cx in minX..maxX && cy in minY..maxY
+                    val dist = abs(cx - centerScreenX)
+                    val resId = node.viewIdResourceName.orEmpty()
+                    val desc = node.contentDescription?.toString().orEmpty()
+                    val text = node.text?.toString().orEmpty()
+
+                    val matchesId = resId.contains("icon", ignoreCase = true) ||
+                        resId.contains("snapshot_header", ignoreCase = true)
+                    if (matchesId && inZone && dist < bestByIdDist) {
+                        findClickableTarget(node)?.let {
+                            bestById = it
+                            bestByIdDist = dist
+                        }
+                    }
+
+                    val matchesLabel = !firstAppLabel.isNullOrBlank() &&
+                        (desc.contains(firstAppLabel, ignoreCase = true) ||
+                            text.contains(firstAppLabel, ignoreCase = true))
+                    if (matchesLabel && inZone && dist < bestByLabelDist) {
+                        findClickableTarget(node)?.let {
+                            bestByLabel = it
+                            bestByLabelDist = dist
+                        }
+                    }
+
+                    val reasonableIconSize = rect.width() < screenW * 0.65f && rect.height() < screenH * 0.20f
+                    if (inZone && reasonableIconSize && node.isClickable && dist < bestByZoneDist) {
+                        bestByZone = node
+                        bestByZoneDist = dist
+                    }
+                }
+
+                val childCount = runCatching { node.childCount }.getOrDefault(0)
+                for (i in 0 until childCount) {
+                    val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                    stack.addLast(child)
+                }
+            }
+        }
+
+        return bestById ?: bestByLabel ?: bestByZone
+    }
+
+    private fun findNodeRecursive(
+        root: AccessibilityNodeInfo,
+        predicate: (AccessibilityNodeInfo) -> Boolean
+    ): AccessibilityNodeInfo? {
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val node = stack.removeLast()
+            if (predicate(node)) return node
+            val childCount = runCatching { node.childCount }.getOrDefault(0)
+            for (i in 0 until childCount) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                stack.addLast(child)
+            }
+        }
+        return null
+    }
+
+    private fun findClickableTarget(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (current != null && depth < 5) {
+            if (current.isClickable) return current
+            current = runCatching { current.parent }.getOrNull()
+            depth++
+        }
+        return null
+    }
+
+    private fun resolveAppLabel(packageName: String): String? =
+        runCatching {
+            val appInfo = packageManager.getApplicationInfo(packageName, 0)
+            packageManager.getApplicationLabel(appInfo)?.toString()?.takeIf { it.isNotBlank() }
+        }.getOrNull()
 
     private fun launchSecond() {
         val second = secondIntent ?: return
@@ -328,9 +536,11 @@ class SplitScreenService : AccessibilityService() {
         fallback?.let { handler.removeCallbacks(it) }
         settleRunnable?.let { handler.removeCallbacks(it) }
         secondRunnable?.let { handler.removeCallbacks(it) }
+        recentsSplitRunnable?.let { handler.removeCallbacks(it) }
         fallback = null
         settleRunnable = null
         secondRunnable = null
+        recentsSplitRunnable = null
         pendingFirstPackage = null
         pendingSecondPackage = null
         secondIntent = null
@@ -441,22 +651,18 @@ class SplitScreenService : AccessibilityService() {
             val second = resolveAppIntent(context, secondPackage, secondClass) ?: return false
             val service = instance
             if (service == null) {
-                if (com.stree.nexo.floating.FloatingWindowRegistry.openDualSplitFreeform(
-                        context,
-                        firstPackage,
-                        secondPackage
+                Toast.makeText(
+                    context,
+                    "Activa Nexo · Parejas de apps en Accesibilidad para usar pantalla dividida nativa.",
+                    Toast.LENGTH_LONG
+                ).show()
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     )
-                ) {
-                    return true
                 }
-                return com.stree.nexo.SplitScreenActivity.launch(
-                    context = context,
-                    firstPackage = firstPackage,
-                    firstClass = firstClass,
-                    secondPackage = secondPackage,
-                    secondClass = secondClass,
-                    delay = delayMs
-                )
+                return false
             }
             if (!service.prepare(firstPackage, secondPackage, second, delayMs)) return false
             val launched = ItemLauncher.launchIntentFullscreen(context, first)

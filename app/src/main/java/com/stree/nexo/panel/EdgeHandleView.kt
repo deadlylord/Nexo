@@ -20,6 +20,8 @@ import com.stree.nexo.data.ActivatorStyle
 import com.stree.nexo.data.PanelSide
 import com.stree.nexo.data.Prefs
 import com.stree.nexo.ui.theme.visualSpec
+import kotlin.math.PI
+import kotlin.math.sin
 
 enum class EdgeLiveMode {
     IDLE,
@@ -53,11 +55,16 @@ class EdgeHandleView(context: Context) : View(context) {
     private var holdProgress = 0f
     private var pullRecentsSelected = false
     private var recentsHighlightProgress = 0f
+    private var musicPlaying = false
+    private var musicAccentColor: Int? = null
+    private var musicColorPhase = 0f
 
     private var expandAnimator: ValueAnimator? = null
     private var waveAnimator: ValueAnimator? = null
     private var holdAnimator: ValueAnimator? = null
     private var recentsAnimator: ValueAnimator? = null
+    private var musicAnimator: ValueAnimator? = null
+    private val musicHsv = FloatArray(3)
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -201,6 +208,37 @@ class EdgeHandleView(context: Context) : View(context) {
         }
     }
 
+    fun setMusicPlaying(playing: Boolean, albumAccent: Int? = null) {
+        if (playing) {
+            val accentChanged = musicAccentColor != albumAccent
+            musicAccentColor = albumAccent
+            if (!musicPlaying || musicAnimator?.isRunning != true) {
+                musicPlaying = true
+                musicAnimator?.cancel()
+                musicAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 2200L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    addUpdateListener {
+                        musicColorPhase = it.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
+                }
+            } else if (accentChanged) {
+                invalidate()
+            }
+        } else {
+            val hadMusic = musicPlaying || musicAnimator != null || musicColorPhase != 0f || musicAccentColor != null
+            musicPlaying = false
+            musicAccentColor = null
+            musicAnimator?.cancel()
+            musicAnimator = null
+            musicColorPhase = 0f
+            if (hadMusic) invalidate()
+        }
+    }
+
     fun isShowingLiveAlert(): Boolean =
         liveMode == EdgeLiveMode.CLIPBOARD ||
             liveMode == EdgeLiveMode.SCREENSHOT ||
@@ -249,6 +287,8 @@ class EdgeHandleView(context: Context) : View(context) {
         waveAnimator?.cancel()
         holdAnimator?.cancel()
         recentsAnimator?.cancel()
+        musicAnimator?.cancel()
+        musicAnimator = null
         super.onDetachedFromWindow()
     }
 
@@ -259,7 +299,7 @@ class EdgeHandleView(context: Context) : View(context) {
             canvas.drawColor(Color.argb(65, 80, 160, 255))
         }
 
-        val spec = Prefs.panelStyle(context).visualSpec(light = Prefs.panelLightBackground(context))
+        val spec = Prefs.panelStyle(context).visualSpec(context, light = Prefs.panelLightBackground(context))
         val syncTheme = Prefs.activatorSyncTheme(context)
         val primaryArgb = if (syncTheme) spec.primary.toArgb() else Prefs.activatorColor(context)
         val secondaryArgb = if (syncTheme) spec.secondary.toArgb() else shiftColorBrighter(primaryArgb)
@@ -334,6 +374,45 @@ class EdgeHandleView(context: Context) : View(context) {
                 intArrayOf(withAlpha(topColor, 236), withAlpha(botColor, 224)),
                 null,
                 Shader.TileMode.CLAMP
+            )
+        } else if (musicPlaying) {
+            val c0 = musicAccentColor ?: primaryArgb
+            val c1 = primaryArgb
+            val c2 = secondaryArgb
+            val c3 = complementaryBrightColor(c0)
+            val pulse = 0.5f + 0.5f * sin(musicColorPhase * 2.0 * PI).toFloat()
+
+            // Resplandor externo sutil que respira con la reproducción
+            val glowSpread = dp(1.6f + 1.5f * pulse)
+            val glowAlpha = ((0.16f + 0.22f * pulse) * 255f).toInt().coerceIn(0, 255)
+            glowPaint.shader = null
+            glowPaint.style = Paint.Style.STROKE
+            glowPaint.strokeWidth = dp(1.9f)
+            glowPaint.color = withAlpha(blendColors(c0, c3, pulse), glowAlpha)
+            waveRect.set(
+                pillBounds.left - glowSpread,
+                pillBounds.top - glowSpread,
+                pillBounds.right + glowSpread,
+                pillBounds.bottom + glowSpread
+            )
+            val gr = cornerRadius + glowSpread
+            canvas.drawRoundRect(waveRect, gr, gr, glowPaint)
+
+            val baseAlpha = (Prefs.activatorOpacity(context) * 245f).toInt().coerceIn(110, 255)
+            val span = curH.coerceAtLeast(1f)
+            val offset = musicColorPhase * span
+            fillPaint.shader = LinearGradient(
+                pillBounds.left, pillBounds.top + offset,
+                pillBounds.left, pillBounds.top + span + offset,
+                intArrayOf(
+                    withAlpha(c0, baseAlpha),
+                    withAlpha(c1, baseAlpha),
+                    withAlpha(c3, baseAlpha),
+                    withAlpha(c2, baseAlpha),
+                    withAlpha(c0, baseAlpha)
+                ),
+                null,
+                Shader.TileMode.REPEAT
             )
         } else {
             val baseAlpha = (Prefs.activatorOpacity(context) * 235f).toInt().coerceIn(60, 255)
@@ -611,6 +690,14 @@ class EdgeHandleView(context: Context) : View(context) {
     }
 
     private fun shiftColorBrighter(color: Int): Int = blendColors(color, Color.WHITE, 0.28f)
+
+    private fun complementaryBrightColor(color: Int): Int {
+        Color.colorToHSV(color, musicHsv)
+        musicHsv[0] = (musicHsv[0] + 150f) % 360f
+        musicHsv[1] = musicHsv[1].coerceIn(0.68f, 0.96f)
+        musicHsv[2] = musicHsv[2].coerceIn(0.86f, 1f)
+        return Color.HSVToColor(musicHsv)
+    }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
 }

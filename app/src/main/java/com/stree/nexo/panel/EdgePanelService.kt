@@ -753,6 +753,13 @@ class EdgePanelService : Service() {
                     }
                 }
 
+                val albumAccent = if (playing?.playing == true) {
+                    extractAlbumPalette(playing.albumArt)?.first
+                } else {
+                    null
+                }
+                handleView?.setMusicPlaying(playing?.playing == true, albumAccent)
+
                 if (!islandTemporaryAlert && !islandHubExpanded && !islandNotificationExpanded) {
                     refreshIslandIdleState()
                 }
@@ -2111,6 +2118,12 @@ class EdgePanelService : Service() {
         }
 
         updateHandleGestureExclusion(view)
+
+        val activePlaying = currentPlayback?.takeIf { it.playing }
+        view.setMusicPlaying(
+            playing = activePlaying != null,
+            albumAccent = activePlaying?.let { extractAlbumPalette(it.albumArt)?.first }
+        )
 
         handleView = view
 
