@@ -318,8 +318,10 @@ class EdgePanelService : Service() {
     private var pullRecentsHighlighted = false
     private var pullStartY = 0f
     private var pullBackTickPlayed = false
+    private var dualSelectorPending = false
     private var pullArmed = false
     private var pullTriggered = false
+    private var lastBackAccessibilityHintMs = 0L
 
     private var cachedPreviousTarget: PreviousAppTarget? = null
     private var cachedPreviousIcon: Bitmap? = null
@@ -439,6 +441,27 @@ class EdgePanelService : Service() {
         }
     }
 
+    private val armDualSelectorAction = Runnable {
+        if (pullInwardActive && dualSelectorPending && !pullTriggered && !pullArmed) {
+            dualSelectorPending = false
+            pullArmed = true
+            pullRecentsHighlighted = false
+            gestureHandler.removeCallbacks(collapseAlertRunnable)
+            setOverlayExpanded(true)
+            handleView?.showLastAppPreview(
+                appIcon = cachedPreviousIcon,
+                holdDurationMs = HOLD_DELAY_MS,
+                recentsSelected = false
+            )
+            if (cachedPreviousIcon == null) {
+                prefetchPreviousApp(updatePreview = true)
+            }
+            Haptics.perform(this)
+            gestureHandler.removeCallbacks(holdAction)
+            gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
+        }
+    }
+
     private val holdAction = Runnable {
         if (pullArmed && !pullTriggered && !pullRecentsHighlighted) {
             pullTriggered = true
@@ -475,6 +498,8 @@ class EdgePanelService : Service() {
 
             override fun onDoubleTap(event: MotionEvent): Boolean {
                 doubleTapHandled = true
+                dualSelectorPending = false
+                gestureHandler.removeCallbacks(armDualSelectorAction)
                 gestureHandler.removeCallbacks(holdAction)
                 if (notificationPreviewView != null) {
                     Haptics.perform(this@EdgePanelService)
@@ -2146,7 +2171,13 @@ class EdgePanelService : Service() {
             Prefs.edgeGestureAction(this, EdgeGesture.SWIPE_IN) != EdgeGestureAction.SYSTEM_BACK
         runCatching {
             view.systemGestureExclusionRects = if (shouldExclude && view.width > 0 && view.height > 0) {
-                listOf(Rect(0, 0, view.width, view.height))
+                val maxH = dp(196)
+                if (view.height <= maxH) {
+                    listOf(Rect(0, 0, view.width, view.height))
+                } else {
+                    val top = (view.height - maxH) / 2
+                    listOf(Rect(0, top, view.width, top + maxH))
+                }
             } else {
                 emptyList()
             }
@@ -2154,12 +2185,14 @@ class EdgePanelService : Service() {
     }
 
     private fun removeHandle() {
+        gestureHandler.removeCallbacks(armDualSelectorAction)
         gestureHandler.removeCallbacks(holdAction)
         gestureHandler.removeCallbacks(collapseAlertRunnable)
         pullInwardActive = false
         pullDownRecentsTriggered = false
         pullRecentsHighlighted = false
         pullBackTickPlayed = false
+        dualSelectorPending = false
         pullArmed = false
         pullTriggered = false
         val view = handleView ?: return
@@ -2609,8 +2642,10 @@ class EdgePanelService : Service() {
             pullRecentsHighlighted = false
             pullStartY = event.rawY
             pullBackTickPlayed = false
+            dualSelectorPending = false
             pullArmed = false
             pullTriggered = false
+            gestureHandler.removeCallbacks(armDualSelectorAction)
             gestureHandler.removeCallbacks(holdAction)
             handleView?.alpha = 1f
             if (Prefs.edgeGestureAction(this, EdgeGesture.PULL_HOLD) == EdgeGestureAction.LAST_APP) {
@@ -2629,24 +2664,28 @@ class EdgePanelService : Service() {
                 val inward = if (Prefs.panelSide(this) == PanelSide.START) dx else -dx
                 val holdGestureAction = Prefs.edgeGestureAction(this, EdgeGesture.PULL_HOLD)
 
-                if (!pullInwardActive && inward >= dp(24) && abs(dx) > abs(dy) * 1.25f) {
+                if (!pullInwardActive && inward >= dp(18) && abs(dx) > abs(dy) * 1.05f) {
                     pullInwardActive = true
                     pullStartY = event.rawY
                     pullBackTickPlayed = false
+                    dualSelectorPending = false
                     pullRecentsHighlighted = false
                     gestureHandler.removeCallbacks(collapseAlertRunnable)
                     setOverlayExpanded(true)
+                    handleView?.showBackPull((inward / dp(52)).coerceIn(0.25f, 1f))
                 }
 
                 if (pullInwardActive) {
                     val pullDy = event.rawY - pullStartY
                     when {
                         // Regresar el dedo al borde cancela Atrás y cualquier espera armada
-                        inward < dp(14) -> {
+                        inward < dp(12) -> {
                             pullInwardActive = false
+                            dualSelectorPending = false
                             pullArmed = false
                             pullRecentsHighlighted = false
                             pullBackTickPlayed = false
+                            gestureHandler.removeCallbacks(armDualSelectorAction)
                             gestureHandler.removeCallbacks(holdAction)
                             handleView?.setPullRecentsSelected(false)
                             handleView?.scaleX = 1f
@@ -2654,36 +2693,31 @@ class EdgePanelService : Service() {
                         }
 
                         // Selector dual (arriba = última app, abajo = Multitarea)
-                        holdGestureAction == EdgeGestureAction.LAST_APP && (inward >= dp(30) || pullArmed || pullDy >= dp(32)) -> {
+                        // Solo se despliega tras sostener un instante para no secuestrar un Atrás rápido.
+                        holdGestureAction == EdgeGestureAction.LAST_APP -> {
+                            if (!pullBackTickPlayed && inward >= dp(22)) {
+                                pullBackTickPlayed = true
+                                Haptics.perform(this)
+                            }
                             if (!pullArmed) {
-                                pullArmed = true
-                                if (!pullBackTickPlayed) {
-                                    pullBackTickPlayed = true
-                                    Haptics.perform(this)
-                                }
-                                val startRecents = pullDy >= dp(32)
-                                pullRecentsHighlighted = startRecents
-                                gestureHandler.removeCallbacks(collapseAlertRunnable)
-                                setOverlayExpanded(true)
-                                handleView?.showLastAppPreview(
-                                    appIcon = cachedPreviousIcon,
-                                    holdDurationMs = HOLD_DELAY_MS,
-                                    recentsSelected = startRecents
-                                )
-                                if (cachedPreviousIcon == null) {
-                                    prefetchPreviousApp(updatePreview = true)
-                                }
-                                gestureHandler.removeCallbacks(holdAction)
-                                if (!startRecents) {
-                                    gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
+                                handleView?.showBackPull((inward / dp(52)).coerceIn(0.25f, 1f))
+                                if (inward >= dp(32)) {
+                                    if (!dualSelectorPending) {
+                                        dualSelectorPending = true
+                                        gestureHandler.removeCallbacks(armDualSelectorAction)
+                                        gestureHandler.postDelayed(armDualSelectorAction, DUAL_SELECTOR_DELAY_MS)
+                                    }
+                                } else if (dualSelectorPending) {
+                                    dualSelectorPending = false
+                                    gestureHandler.removeCallbacks(armDualSelectorAction)
                                 }
                             } else {
-                                if (!pullRecentsHighlighted && pullDy >= dp(32)) {
+                                if (!pullRecentsHighlighted && pullDy >= dp(44)) {
                                     pullRecentsHighlighted = true
                                     gestureHandler.removeCallbacks(holdAction)
                                     handleView?.setPullRecentsSelected(true)
                                     Haptics.perform(this)
-                                } else if (pullRecentsHighlighted && pullDy < dp(22)) {
+                                } else if (pullRecentsHighlighted && pullDy < dp(28)) {
                                     pullRecentsHighlighted = false
                                     handleView?.setPullRecentsSelected(false)
                                     handleView?.restartLastAppHoldProgress(HOLD_DELAY_MS)
@@ -2695,10 +2729,12 @@ class EdgePanelService : Service() {
                         }
 
                         // Deslizar hacia abajo durante el jalón (cuando PULL_HOLD no es LAST_APP) abre Multitarea al instante
-                        holdGestureAction != EdgeGestureAction.LAST_APP && pullDy >= dp(46) -> {
+                        pullDy >= dp(52) -> {
+                            gestureHandler.removeCallbacks(armDualSelectorAction)
                             gestureHandler.removeCallbacks(holdAction)
                             pullTriggered = true
                             pullDownRecentsTriggered = true
+                            dualSelectorPending = false
                             pullArmed = false
                             pullInwardActive = false
                             handleView?.scaleX = 1f
@@ -2710,21 +2746,17 @@ class EdgePanelService : Service() {
                         }
 
                         else -> {
-                            if (!pullBackTickPlayed && inward >= dp(32)) {
+                            if (!pullBackTickPlayed && inward >= dp(22)) {
                                 pullBackTickPlayed = true
                                 Haptics.perform(this)
                             }
 
-                            if (inward >= dp(30) && holdGestureAction != EdgeGestureAction.NONE) {
+                            if (inward >= dp(32) && holdGestureAction != EdgeGestureAction.NONE) {
                                 if (!pullArmed) {
                                     pullArmed = true
-                                    if (!pullBackTickPlayed) {
-                                        pullBackTickPlayed = true
-                                        Haptics.perform(this)
-                                    }
                                     setOverlayExpanded(true)
-                                    handleView?.showBackPull((inward / dp(56)).coerceIn(0.2f, 1f))
-                                    handleView?.scaleX = 1.12f
+                                    handleView?.showBackPull((inward / dp(52)).coerceIn(0.25f, 1f))
+                                    handleView?.scaleX = 1.10f
                                     gestureHandler.removeCallbacks(holdAction)
                                     gestureHandler.postDelayed(holdAction, HOLD_DELAY_MS)
                                 }
@@ -2736,7 +2768,7 @@ class EdgePanelService : Service() {
                                 }
                                 if (!pullArmed) {
                                     setOverlayExpanded(true)
-                                    handleView?.showBackPull((inward / dp(56)).coerceIn(0.2f, 1f))
+                                    handleView?.showBackPull((inward / dp(52)).coerceIn(0.25f, 1f))
                                 }
                             }
                         }
@@ -2746,11 +2778,13 @@ class EdgePanelService : Service() {
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                gestureHandler.removeCallbacks(armDualSelectorAction)
                 gestureHandler.removeCallbacks(holdAction)
                 val wasPullVisual = handleView?.liveMode == EdgeLiveMode.LAST_APP_PREVIEW ||
                     handleView?.liveMode == EdgeLiveMode.BACK_PULL
                 val wasPullInward = pullInwardActive
                 val wasRecentsSelected = pullRecentsHighlighted
+                dualSelectorPending = false
                 pullArmed = false
                 pullInwardActive = false
                 pullRecentsHighlighted = false
@@ -2772,21 +2806,22 @@ class EdgePanelService : Service() {
                 if (wasPullVisual && !pullTriggered) {
                     collapseLiveAlert()
                 }
+                val dx = event.rawX - downRawX
+                val dy = event.rawY - downRawY
+                val moved = rejectedGesture || abs(dx) > touchSlop || abs(dy) > touchSlop
                 if (event.actionMasked == MotionEvent.ACTION_UP &&
-                    !doubleTapHandled && rejectedGesture && !pullTriggered
+                    !doubleTapHandled && moved && !pullTriggered
                 ) {
-                    val dx = event.rawX - downRawX
-                    val dy = event.rawY - downRawY
                     val inward = if (Prefs.panelSide(this) == PanelSide.START) dx else -dx
                     if (wasPullInward) {
+                        collapseLiveAlert()
+                        executeGesture(EdgeGesture.SWIPE_IN)
+                    } else if (inward >= dp(24) && abs(dx) > abs(dy) * 1.05f) {
                         collapseLiveAlert()
                         executeGesture(EdgeGesture.SWIPE_IN)
                     } else if (abs(dy) >= dp(32) && abs(dy) > abs(dx) * 1.5f) {
                         collapseLiveAlert()
                         executeGesture(if (dy < 0) EdgeGesture.SWIPE_UP else EdgeGesture.SWIPE_DOWN)
-                    } else if (inward >= dp(36) && abs(dx) > abs(dy) * 1.5f) {
-                        collapseLiveAlert()
-                        executeGesture(EdgeGesture.SWIPE_IN)
                     }
                 }
                 if (handleView?.isShowingLiveAlert() != true && !wasPullVisual) {
@@ -2823,6 +2858,16 @@ class EdgePanelService : Service() {
                     Haptics.perform(this)
                 } else if (gesture != EdgeGesture.SWIPE_IN) {
                     promptAccessibilityNeeded()
+                } else {
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackAccessibilityHintMs > 6_000L) {
+                        lastBackAccessibilityHintMs = now
+                        Toast.makeText(
+                            this,
+                            "Activa Nexo · Parejas de apps en Accesibilidad para usar el gesto Atrás.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
             }
             EdgeGestureAction.SYSTEM_HOME -> {
@@ -3241,6 +3286,9 @@ class EdgePanelService : Service() {
         private const val ACTION_REFRESH = "com.stree.nexo.action.REFRESH_PANEL"
         private const val ACTION_SYNC_BUBBLE = "com.stree.nexo.action.SYNC_FLOATING_BUBBLE"
         private const val ACTION_WIDGET = "com.stree.nexo.action.SHOW_WIDGET"
+
+        /** Pausa antes de pasar de Atrás rápido al selector dual (Última app / Multitarea). */
+        private const val DUAL_SELECTOR_DELAY_MS = 210L
 
         /** Tiempo con el dedo quieto para ejecutar el gesto Jalar y sostener. */
         private const val HOLD_DELAY_MS = 380L
