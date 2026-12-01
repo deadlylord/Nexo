@@ -16,13 +16,22 @@ android {
         applicationId = "com.stree.nexo"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.1.8"
+        versionCode = 10
+        versionName = "0.1.9"
 
         vectorDrawables {
             useSupportLibrary = true
         }
     }
+
+    val gitShortSha = runCatching {
+        ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+            .directory(rootDir)
+            .redirectErrorStream(true)
+            .start()
+            .inputStream.bufferedReader().readText().trim()
+            .takeIf { it.matches(Regex("[0-9a-fA-F]{6,12}")) }
+    }.getOrNull() ?: "dev"
 
     signingConfigs {
         // Shared debug key so APKs built locally and in CI are interchangeable.
@@ -35,6 +44,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            versionNameSuffix = "-$gitShortSha"
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

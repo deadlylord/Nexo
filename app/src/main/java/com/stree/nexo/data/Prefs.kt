@@ -587,6 +587,13 @@ object Prefs {
         prefs(context).edit().putBoolean("spotlight_auto_open", enabled).apply()
     }
 
+    fun spotlightOpacity(context: Context): Float =
+        prefs(context).getFloat("spotlight_opacity", 0.84f).coerceIn(0.15f, 1f)
+
+    fun setSpotlightOpacity(context: Context, opacity: Float) {
+        prefs(context).edit().putFloat("spotlight_opacity", opacity.coerceIn(0.15f, 1f)).apply()
+    }
+
     fun dynamicIslandShowPlaylists(context: Context): Boolean =
         prefs(context).getBoolean("dynamic_island_show_playlists", true)
 

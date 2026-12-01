@@ -119,7 +119,8 @@ class SpotlightSearchActivity : ComponentActivity() {
                     BackHandler { dismiss() }
 
                     val t = progress.value.coerceIn(0f, 1f)
-                    val scrimAlpha = 0.56f * t
+                    val spotlightOpacity = Prefs.spotlightOpacity(this@SpotlightSearchActivity)
+                    val scrimAlpha = (0.10f + 0.62f * spotlightOpacity) * t
                     val density = LocalDensity.current
 
                     BoxWithConstraints(

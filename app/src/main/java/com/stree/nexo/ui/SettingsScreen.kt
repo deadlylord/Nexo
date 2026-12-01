@@ -474,12 +474,12 @@ fun SettingsScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "Nexo · Centro de control y lanzador lateral",
+                            text = "Nexo · v${com.stree.nexo.BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Búsqueda instantánea, gestos en el borde y temas multicapa.",
+                            text = "Compilación ${com.stree.nexo.BuildConfig.VERSION_CODE} · Centro de control y lanzador lateral",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -974,6 +974,7 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
     var lightBackground by remember { mutableStateOf(Prefs.panelLightBackground(context)) }
     var dynamicColor by remember { mutableStateOf(Prefs.appDynamicColor(context)) }
     var animateIcons by remember { mutableStateOf(Prefs.animatePanelIcons(context)) }
+    var spotlightOpacity by remember { mutableFloatStateOf(Prefs.spotlightOpacity(context)) }
 
     val preview = PanelPreviewConfig(
         style = style,
@@ -1213,6 +1214,16 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
                 steps = 11,
                 onValueChange = { spacing = it },
                 onValueChangeFinished = { Prefs.setPanelItemSpacing(context, spacing.roundToInt()) }
+            )
+
+            SteppedSlider(
+                label = "Opacidad de Spotlight",
+                valueText = "${(spotlightOpacity * 100).roundToInt()} %",
+                value = spotlightOpacity,
+                valueRange = 0.15f..1f,
+                stepAmount = 0.05f,
+                onValueChange = { spotlightOpacity = it },
+                onValueChangeFinished = { Prefs.setSpotlightOpacity(context, spotlightOpacity) }
             )
         }
 

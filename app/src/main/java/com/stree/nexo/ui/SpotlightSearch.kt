@@ -303,11 +303,12 @@ fun SpotlightSearchContent(
                 (query.contains('.') && query.substringAfterLast('.').length in 2..6))
     }
 
+    val spotlightOpacity = Prefs.spotlightOpacity(context)
     val isLiquidOverlay = overlayStyle && style == PanelStyle.LIQUID_GLASS
     val cardColor = when {
-        isLiquidOverlay -> spec.surface.copy(alpha = spec.panelAlpha)
-        overlayStyle -> spec.surface.copy(alpha = 0.84f)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+        isLiquidOverlay -> spec.surface.copy(alpha = (spec.panelAlpha * spotlightOpacity / 0.84f).coerceIn(0.08f, 0.95f))
+        overlayStyle -> spec.surface.copy(alpha = spotlightOpacity.coerceIn(0.15f, 1f))
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = (spotlightOpacity * 0.50f).coerceIn(0.10f, 0.85f))
     }
     val cardBorder = when {
         isLiquidOverlay -> spec.outlineVariant.copy(alpha = 0.62f)
@@ -316,9 +317,9 @@ fun SpotlightSearchContent(
     }
     val cardBorderBrush = if (isLiquidOverlay) spec.borderBrush else null
     val searchPillBg = when {
-        isLiquidOverlay -> spec.surface.copy(alpha = (spec.panelAlpha + 0.06f).coerceAtMost(0.42f))
-        overlayStyle -> spec.surfaceVariant.copy(alpha = 0.88f)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+        isLiquidOverlay -> spec.surface.copy(alpha = ((spec.panelAlpha + 0.06f) * spotlightOpacity / 0.84f).coerceIn(0.12f, 0.96f))
+        overlayStyle -> spec.surfaceVariant.copy(alpha = (spotlightOpacity + 0.06f).coerceIn(0.20f, 1f))
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = (spotlightOpacity * 0.74f).coerceIn(0.15f, 0.95f))
     }
     val primaryTextColor = if (overlayStyle) spec.onSurface else MaterialTheme.colorScheme.onSurface
     val mutedTextColor = if (overlayStyle) spec.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant
