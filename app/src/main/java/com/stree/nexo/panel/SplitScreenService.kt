@@ -1,6 +1,7 @@
 package com.stree.nexo.panel
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -17,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.stree.nexo.data.LastAppNavigator
+import com.stree.nexo.search.ItemLauncher
 
 /**
  * Puente opcional para los atajos de dos apps.
@@ -33,8 +35,11 @@ class SplitScreenService : AccessibilityService() {
     private val pendingMinimizeChecks = mutableMapOf<String, Runnable>()
     private var lastForegroundPackage: String? = null
     private var secondIntent: Intent? = null
+    private var secondDelayMs: Long = SECOND_DELAY_MS
     private var waitingFor: String? = null
     private var fallback: Runnable? = null
+    private var settleRunnable: Runnable? = null
+    private var secondRunnable: Runnable? = null
     private var busy = false
     private var assistance: View? = null
 
@@ -81,7 +86,13 @@ class SplitScreenService : AccessibilityService() {
         fallback?.let { handler.removeCallbacks(it) }
         fallback = null
         // Margen para que la ventana termine de asentarse antes de dividir.
-        handler.postDelayed({ proceedToSplit() }, SETTLE_DELAY_MS)
+        settleRunnable?.let { handler.removeCallbacks(it) }
+        val settle = Runnable {
+            settleRunnable = null
+            proceedToSplit()
+        }
+        settleRunnable = settle
+        handler.postDelayed(settle, SETTLE_DELAY_MS)
     }
 
     private data class ObservedAppWindow(
@@ -239,30 +250,38 @@ class SplitScreenService : AccessibilityService() {
      * Si la acción global no está disponible, se ofrece el modo asistido
      * desde Recientes en lugar de fallar en silencio.
      */
-    private fun prepare(firstPackage: String, second: Intent): Boolean {
+    private fun prepare(firstPackage: String, second: Intent, delayMs: Long): Boolean {
         if (busy) {
             notifyUser("Espera a que termine de abrirse la pareja actual.")
             return false
         }
         busy = true
         secondIntent = Intent(second)
+        secondDelayMs = delayMs.coerceIn(400L, 1_500L)
         waitingFor = firstPackage
 
         // Respaldo: si no llega ningún evento (p. ej. la app ya estaba
-        // abierta), se intenta igualmente tras un margen prudente.
+        // abierta en primer plano), se intenta igualmente tras un margen prudente.
+        val waitMs = if (lastForegroundPackage == firstPackage) SETTLE_DELAY_MS + 250L else FALLBACK_DELAY_MS
         val proceed = Runnable {
             waitingFor = null
+            fallback = null
             proceedToSplit()
         }
         fallback = proceed
-        handler.postDelayed(proceed, FALLBACK_DELAY_MS)
+        handler.postDelayed(proceed, waitMs)
         return true
     }
 
     private fun proceedToSplit() {
-        if (secondIntent == null) return
+        if (secondIntent == null) {
+            clearPending()
+            return
+        }
         fallback?.let { handler.removeCallbacks(it) }
         fallback = null
+        settleRunnable?.let { handler.removeCallbacks(it) }
+        settleRunnable = null
 
         val split = runCatching {
             performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
@@ -273,10 +292,13 @@ class SplitScreenService : AccessibilityService() {
             return
         }
 
-        handler.postDelayed({
+        val openSecond = Runnable {
+            secondRunnable = null
             launchSecond()
             clearPending()
-        }, SECOND_DELAY_MS)
+        }
+        secondRunnable = openSecond
+        handler.postDelayed(openSecond, secondDelayMs)
     }
 
     private fun launchSecond() {
@@ -291,10 +313,15 @@ class SplitScreenService : AccessibilityService() {
     }
 
     private fun clearPending() {
-        handler.removeCallbacksAndMessages(null)
-        secondIntent = null
-        waitingFor = null
+        fallback?.let { handler.removeCallbacks(it) }
+        settleRunnable?.let { handler.removeCallbacks(it) }
+        secondRunnable?.let { handler.removeCallbacks(it) }
         fallback = null
+        settleRunnable = null
+        secondRunnable = null
+        secondIntent = null
+        secondDelayMs = SECOND_DELAY_MS
+        waitingFor = null
         busy = false
         assistance?.let { view ->
             runCatching { getSystemService(WindowManager::class.java).removeView(view) }
@@ -425,39 +452,63 @@ class SplitScreenService : AccessibilityService() {
             }.getOrDefault(false)
         }
 
-        fun launchSplitPair(context: Context, firstPackage: String, secondPackage: String): Boolean {
-            if (instance != null) {
-                return launch(context, firstPackage, secondPackage)
+        private fun resolveAppIntent(context: Context, packageName: String, className: String?): Intent? {
+            if (packageName.isBlank()) return null
+            if (!className.isNullOrBlank()) {
+                return Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(ComponentName(packageName, className))
             }
-            return com.stree.nexo.SplitScreenActivity.launch(
-                context = context,
-                firstPackage = firstPackage,
-                firstClass = null,
-                secondPackage = secondPackage,
-                secondClass = null
-            )
+            return context.packageManager.getLaunchIntentForPackage(packageName)
         }
 
-        fun launch(context: Context, firstPackage: String, secondPackage: String): Boolean {
-            val first = context.packageManager.getLaunchIntentForPackage(firstPackage) ?: return false
-            val second = context.packageManager.getLaunchIntentForPackage(secondPackage) ?: return false
+        fun launchSplitPair(
+            context: Context,
+            firstPackage: String,
+            secondPackage: String,
+            firstClass: String? = null,
+            secondClass: String? = null,
+            delayMs: Long = SECOND_DELAY_MS
+        ): Boolean = launch(
+            context = context,
+            firstPackage = firstPackage,
+            secondPackage = secondPackage,
+            firstClass = firstClass,
+            secondClass = secondClass,
+            delayMs = delayMs
+        )
+
+        fun launch(
+            context: Context,
+            firstPackage: String,
+            secondPackage: String,
+            firstClass: String? = null,
+            secondClass: String? = null,
+            delayMs: Long = SECOND_DELAY_MS
+        ): Boolean {
+            val first = resolveAppIntent(context, firstPackage, firstClass) ?: return false
+            val second = resolveAppIntent(context, secondPackage, secondClass) ?: return false
             val service = instance
             if (service == null) {
-                Toast.makeText(context,
+                Toast.makeText(
+                    context,
                     "Activa Nexo · Parejas de apps en Accesibilidad y vuelve a tocar el atajo.",
-                    Toast.LENGTH_LONG).show()
-                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    Toast.LENGTH_LONG
+                ).show()
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
                 return true
             }
-            if (!service.prepare(firstPackage, second)) return false
-            return runCatching {
-                context.startActivity(first.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                true
-            }.getOrElse {
+            if (!service.prepare(firstPackage, second, delayMs)) return false
+            val launched = ItemLauncher.launchIntentFullscreen(context, first)
+            if (!launched) {
                 service.clearPending()
-                false
             }
+            return launched
         }
     }
 }

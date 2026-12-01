@@ -17,13 +17,13 @@ object ItemLauncher {
             val uri = item.intent.data ?: return false
             val first = uri.getQueryParameter("first") ?: return false
             val second = uri.getQueryParameter("second") ?: return false
-            return SplitScreenActivity.launch(
+            return com.stree.nexo.panel.SplitScreenService.launchSplitPair(
                 context = context,
                 firstPackage = first,
-                firstClass = uri.getQueryParameter("firstClass"),
                 secondPackage = second,
+                firstClass = uri.getQueryParameter("firstClass"),
                 secondClass = uri.getQueryParameter("secondClass"),
-                delay = uri.getQueryParameter("delay")?.toLongOrNull() ?: 1_000L
+                delayMs = uri.getQueryParameter("delay")?.toLongOrNull() ?: 700L
             )
         }
         if (item.intent?.action == "com.stree.nexo.OPEN_APP") {
@@ -87,7 +87,14 @@ object ItemLauncher {
     fun launchPackageFullscreen(context: Context, packageName: String?): Boolean {
         if (packageName.isNullOrBlank()) return false
         val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        return launchIntentFullscreen(context, intent)
+    }
+
+    /** Abre un Intent en pantalla completa normal (evita que quede en modo freeform). */
+    fun launchIntentFullscreen(context: Context, rawIntent: Intent): Boolean {
+        val intent = Intent(rawIntent).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+        )
         val options = ActivityOptions.makeBasic()
         runCatching {
             val method = ActivityOptions::class.java.getMethod(

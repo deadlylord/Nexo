@@ -325,8 +325,9 @@ internal fun SpotlightContactSheet(
                 HorizontalDivider(thickness = 0.6.dp, color = borderColor)
                 Spacer(Modifier.height(6.dp))
 
-                // Acciones secundarias: Copiar número, Abrir en Contactos, Fijar
+                // Acciones secundarias: Copiar número, Copiar sin indicador, Abrir en Contactos, Fijar
                 if (phone.isNotBlank()) {
+                    val localPhone = remember(phone) { WhatsAppLinks.localNumber(context, phone) }
                     ContactSheetRow(
                         icon = Icons.Filled.ContentCopy,
                         label = "Copiar número",
@@ -338,6 +339,20 @@ internal fun SpotlightContactSheet(
                         cm?.setPrimaryClip(ClipData.newPlainText(contact.title, phone))
                         Toast.makeText(context, "Número copiado: $phone", Toast.LENGTH_SHORT).show()
                         onDismiss()
+                    }
+                    if (!localPhone.isNullOrBlank()) {
+                        ContactSheetRow(
+                            icon = Icons.Filled.ContentCopy,
+                            label = "Copiar sin indicador ($localPhone)",
+                            accent = accentColor,
+                            textColor = primaryTextColor
+                        ) {
+                            Haptics.perform(context)
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText(contact.title, localPhone))
+                            Toast.makeText(context, "Número copiado: $localPhone", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }
                     }
                     ContactSheetRow(
                         icon = Icons.Filled.Person,

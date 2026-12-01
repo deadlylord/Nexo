@@ -64,6 +64,54 @@ object WhatsAppLinks {
     fun e164(context: Context, raw: String): String? =
         digits(context, raw)?.let { "+$it" }
 
+    /**
+     * Devuelve el número local sin indicador de país (solo dígitos) cuando el
+     * teléfono incluye prefijo internacional (+XX o 00XX). Si no tiene indicador
+     * o no cambia al quitarlo, devuelve null.
+     */
+    fun localNumber(context: Context, raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        val compact = trimmed.replace(Regex("[\\s().\\-]"), "")
+        val hasPrefix = compact.startsWith("+") || compact.startsWith("00")
+        if (!hasPrefix) return null
+
+        val allDigits = compact.removePrefix("+").removePrefix("00").filter(Char::isDigit)
+        if (allDigits.isBlank()) return null
+
+        val e164Number = "+$allDigits"
+        val country = countryIso(context)
+        if (country.isNotBlank()) {
+            val formatted = runCatching {
+                PhoneNumberUtils.formatNumber(e164Number, country)
+            }.getOrNull()?.trim()
+
+            if (!formatted.isNullOrBlank()) {
+                val stripped = if (formatted.startsWith("+")) {
+                    // Número de otro país: PhoneNumberUtils separa "+CC resto..." con espacio.
+                    formatted.replaceFirst(Regex("^\\+\\d{1,3}[\\s\\-]+"), "")
+                } else {
+                    // Número del país actual: ya viene en formato nacional sin "+CC".
+                    formatted
+                }
+                val localDigits = stripped.filter(Char::isDigit)
+                if (localDigits.length >= 6 && localDigits != allDigits) {
+                    return localDigits
+                }
+            }
+        }
+
+        // Respaldo si el texto original ya separaba el indicador (ej. "+57 300 123 4567").
+        val separated = trimmed.replaceFirst(Regex("^(?:\\+|00)\\d{1,3}[\\s\\-]+"), "")
+        if (separated != trimmed) {
+            val localDigits = separated.filter(Char::isDigit)
+            if (localDigits.length >= 6 && localDigits != allDigits) {
+                return localDigits
+            }
+        }
+        return null
+    }
+
     fun link(context: Context, raw: String): String? =
         digits(context, raw)?.let { "https://wa.me/$it" }
 
