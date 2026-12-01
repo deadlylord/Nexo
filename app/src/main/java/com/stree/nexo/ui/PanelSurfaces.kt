@@ -53,15 +53,23 @@ internal fun PanelSurface(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val context = LocalContext.current
+    @Suppress("UNUSED_VARIABLE")
+    val revision = Prefs.themeRevision
     val style = styleOverride ?: Prefs.panelStyle(context)
     val light = lightOverride ?: Prefs.panelLightBackground(context)
-    val spec = style.visualSpec(light = light)
+    val spec = style.visualSpec(context, light = light)
+    val userOpacity = Prefs.panelOpacity(context)
+    val effectiveAlpha = if (style == PanelStyle.LIQUID_GLASS) {
+        (spec.panelAlpha * (userOpacity / 0.88f)).coerceIn(0.08f, 0.92f)
+    } else {
+        userOpacity.coerceIn(0.15f, 1.0f)
+    }
     val shape = RoundedCornerShape(28.dp)
 
     Surface(
         modifier = modifier.border(spec.borderWidthDp.dp, spec.borderBrush, shape),
         shape = shape,
-        color = spec.surface.copy(alpha = spec.panelAlpha),
+        color = spec.surface.copy(alpha = effectiveAlpha),
         contentColor = spec.onSurface,
         tonalElevation = 0.dp,
         shadowElevation = when (style) {

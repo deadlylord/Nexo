@@ -4,18 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
-import android.view.Gravity
-import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import com.stree.nexo.data.LastAppNavigator
 import com.stree.nexo.search.ItemLauncher
@@ -41,7 +33,6 @@ class SplitScreenService : AccessibilityService() {
     private var settleRunnable: Runnable? = null
     private var secondRunnable: Runnable? = null
     private var busy = false
-    private var assistance: View? = null
 
     override fun onServiceConnected() {
         instance = this
@@ -288,7 +279,19 @@ class SplitScreenService : AccessibilityService() {
         }.getOrDefault(false)
 
         if (!split) {
-            showRecentsAssistance()
+            val second = secondIntent
+            if (second != null) {
+                runCatching {
+                    startActivity(
+                        Intent(second).addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
+                                Intent.FLAG_ACTIVITY_TASK_ON_HOME
+                        )
+                    )
+                }.onFailure { notifyUser("No se pudo abrir la segunda app.") }
+            }
+            clearPending()
             return
         }
 
@@ -323,69 +326,6 @@ class SplitScreenService : AccessibilityService() {
         secondDelayMs = SECOND_DELAY_MS
         waitingFor = null
         busy = false
-        assistance?.let { view ->
-            runCatching { getSystemService(WindowManager::class.java).removeView(view) }
-        }
-        assistance = null
-    }
-
-    /** Respaldo sin clics automáticos: el usuario elige dividir en Recientes. */
-    private fun showRecentsAssistance() {
-        if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) {
-            clearPending()
-            notifyUser("Este sistema no permite dividir desde Nexo. Usa Recientes → Pantalla dividida.")
-            return
-        }
-        val density = resources.displayMetrics.density
-        fun dp(value: Int) = (value * density).toInt()
-        val appName = runCatching {
-            val packageName = secondIntent?.`package`
-                ?: secondIntent?.component?.packageName
-                ?: ""
-            packageManager.getApplicationLabel(
-                packageManager.getApplicationInfo(packageName, 0)
-            ).toString()
-        }.getOrDefault("segunda app")
-        val windowManager = getSystemService(WindowManager::class.java)
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setBackgroundColor(Color.rgb(24, 24, 36))
-            addView(TextView(this@SplitScreenService).apply {
-                text = "Nexo · Pareja asistida\n1. Toca el icono de la primera app → Pantalla dividida (Split screen).\n2. Elige la segunda app en Recientes. En versiones anteriores también puedes usar el botón de abajo.\nSi la opción no aparece, esa app o el sistema no admite la división."
-                setTextColor(Color.WHITE)
-                textSize = 13f
-            })
-            addView(Button(this@SplitScreenService).apply {
-                text = "Abrir segunda: $appName"
-                setOnClickListener {
-                    launchSecond()
-                    clearPending()
-                }
-            })
-            addView(Button(this@SplitScreenService).apply {
-                text = "Cancelar"
-                setOnClickListener { clearPending() }
-            })
-        }
-        val params = WindowManager.LayoutParams(
-            (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(200)),
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = dp(32)
-        }
-        assistance = panel
-        runCatching { windowManager.addView(panel, params) }.onFailure {
-            clearPending()
-            notifyUser("En Recientes elige Pantalla dividida y luego selecciona $appName manualmente.")
-            return
-        }
-        handler.postDelayed({ clearPending() }, 60_000)
     }
 
     private fun notifyUser(message: String) {
@@ -490,18 +430,14 @@ class SplitScreenService : AccessibilityService() {
             val second = resolveAppIntent(context, secondPackage, secondClass) ?: return false
             val service = instance
             if (service == null) {
-                Toast.makeText(
-                    context,
-                    "Activa Nexo · Parejas de apps en Accesibilidad y vuelve a tocar el atajo.",
-                    Toast.LENGTH_LONG
-                ).show()
-                runCatching {
-                    context.startActivity(
-                        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                }
-                return true
+                return com.stree.nexo.SplitScreenActivity.launch(
+                    context = context,
+                    firstPackage = firstPackage,
+                    firstClass = firstClass,
+                    secondPackage = secondPackage,
+                    secondClass = secondClass,
+                    delay = delayMs
+                )
             }
             if (!service.prepare(firstPackage, second, delayMs)) return false
             val launched = ItemLauncher.launchIntentFullscreen(context, first)

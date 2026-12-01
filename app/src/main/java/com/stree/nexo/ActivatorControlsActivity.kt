@@ -64,10 +64,16 @@ class ActivatorControlsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         disableSystemTransitions()
         window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
-        if (Prefs.panelStyle(this) == PanelStyle.LIQUID_GLASS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
-                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                window.attributes = window.attributes.apply { blurBehindRadius = 36 }
+                val blur = Prefs.backdropBlurRadius(this)
+                if (blur > 0) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    window.attributes = window.attributes.apply { blurBehindRadius = blur }
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                    window.attributes = window.attributes.apply { blurBehindRadius = 0 }
+                }
             }
         }
         val mode = intent.getStringExtra("control") ?: "actions"
@@ -76,7 +82,7 @@ class ActivatorControlsActivity : ComponentActivity() {
             NexoTheme(darkTheme = true) {
                 val style = remember(Prefs.themeRevision) { Prefs.panelStyle(this) }
                 val light = remember(Prefs.themeRevision) { Prefs.panelLightBackground(this) }
-                val themeSpec = remember(style, light) { style.visualSpec(light = light) }
+                val themeSpec = remember(style, light, Prefs.themeRevision) { style.visualSpec(this, light = light) }
                 val iconBrush = remember(themeSpec) { themeSpec.actionIconBrush }
 
                 PanelTheme(style) {

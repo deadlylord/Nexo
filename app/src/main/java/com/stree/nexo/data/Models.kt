@@ -30,7 +30,12 @@ enum class PanelStyle(val label: String, val subtitle: String) {
     NEON("Cyberpunk", "Violeta eléctrico y láser cian"),
     SUNSET("Atardecer", "Crepúsculo carmesí, coral y violeta"),
     ROSE("Cuarzo", "Ciruela ahumado y rosa cuarzo"),
-    MONO("OLED Puro", "Negro absoluto y titanio de alto contraste")
+    MONO("OLED Puro", "Negro absoluto y titanio de alto contraste"),
+    PAPER("Papel", "Crema cálido editorial de alto contraste"),
+    FOREST("Bosque", "Verde orgánico profundo y salvia"),
+    CYBER("Cyber", "Pizarra oscuro con lima neón de alto contraste"),
+    TERRACOTTA("Terracota", "Arcilla cálida y tonos espresso"),
+    CUSTOM("Personalizado", "Colores de fondo y acento elegidos por ti")
 }
 
 enum class ActivatorStyle(val label: String) {

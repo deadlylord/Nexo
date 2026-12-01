@@ -391,7 +391,7 @@ internal fun AddAppPairDialog(
         title = { Text("Pareja de apps") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Nexo abre la primera app, activa la pantalla dividida mediante Accesibilidad (Nexo · Parejas de apps) y coloca la segunda app al lado. Ambas apps deben admitir pantalla dividida.", style = MaterialTheme.typography.bodySmall)
+                Text("Nexo intenta abrir ambas apps juntas en pantalla dividida. Ambas apps deben admitir pantalla dividida.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Nombre (opcional)") }, singleLine = true)
                 OutlinedButton(onClick = { filter = ""; choosing = 1 }) {
                     first?.let { ItemIcon(it, 32.dp); Spacer(Modifier.width(8.dp)) }

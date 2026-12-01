@@ -113,11 +113,7 @@ class MainActivity : ComponentActivity() {
                     onOpenFloating = ::openInFloating,
                     onRequestContacts = { requestContactsPermission() },
                     onAddShortcut = { label, target ->
-                        if (target.startsWith("nexo-contact://")) {
-                            viewModel.addPinnedShortcut(label, target)
-                        } else {
-                            viewModel.addCustomShortcut(label, target)
-                        }
+                        viewModel.addPinnedShortcut(label, target)
                     },
                     onDeleteShortcut = viewModel::deleteCustomShortcut,
                     onTogglePanel = ::togglePanel,

@@ -1,5 +1,6 @@
 package com.stree.nexo.ui.theme
 
+import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -11,8 +12,11 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import com.stree.nexo.data.PanelStyle
 import com.stree.nexo.data.Prefs
@@ -51,7 +55,70 @@ data class ThemeVisualSpec(
         get() = Brush.linearGradient(actionIconColors)
 }
 
+fun PanelStyle.visualSpec(context: Context, light: Boolean = false): ThemeVisualSpec {
+    if (this == PanelStyle.CUSTOM) {
+        return buildCustomVisualSpec(
+            bgColorInt = Prefs.customThemeBgColor(context),
+            accentColorInt = Prefs.customThemeAccentColor(context),
+            isLight = Prefs.customThemeLight(context)
+        )
+    }
+    return visualSpec(light = light)
+}
+
+private fun buildCustomVisualSpec(
+    bgColorInt: Int,
+    accentColorInt: Int,
+    isLight: Boolean
+): ThemeVisualSpec {
+    val surface = Color(bgColorInt)
+    val primary = Color(accentColorInt)
+    val background = if (isLight) lerp(surface, Color.Black, 0.04f) else lerp(surface, Color.Black, 0.30f)
+    val surfaceVariant = if (isLight) lerp(surface, Color.Black, 0.09f) else lerp(surface, Color.White, 0.11f)
+    val onSurface = if (isLight) Color(0xFF141720) else Color(0xFFF4F7FC)
+    val onSurfaceVariant = if (isLight) Color(0xFF4B5263) else Color(0xFFBCC7D8)
+    val onPrimary = if (primary.luminance() > 0.45f) Color(0xFF0E131A) else Color.White
+    val secondary = if (isLight) lerp(primary, Color(0xFF0F172A), 0.18f) else lerp(primary, Color.White, 0.22f)
+    val tertiary = if (isLight) lerp(primary, Color.White, 0.24f) else lerp(primary, Color(0xFF94A3B8), 0.35f)
+    val outlineVariant = if (isLight) primary.copy(alpha = 0.32f) else lerp(surfaceVariant, primary, 0.35f)
+    return ThemeVisualSpec(
+        style = PanelStyle.CUSTOM,
+        primary = primary,
+        onPrimary = onPrimary,
+        secondary = secondary,
+        tertiary = tertiary,
+        background = background,
+        surface = surface,
+        surfaceVariant = surfaceVariant,
+        onSurface = onSurface,
+        onSurfaceVariant = onSurfaceVariant,
+        outlineVariant = outlineVariant,
+        panelAlpha = if (isLight) 0.94f else 0.90f,
+        borderWidthDp = 1.2f,
+        borderColors = if (isLight) {
+            listOf(Color.White.copy(alpha = 0.85f), primary.copy(alpha = 0.42f), secondary.copy(alpha = 0.26f))
+        } else {
+            listOf(primary.copy(alpha = 0.52f), Color.White.copy(alpha = 0.10f), secondary.copy(alpha = 0.30f))
+        },
+        sheenColors = if (isLight) {
+            listOf(Color.White.copy(alpha = 0.55f), primary.copy(alpha = 0.06f), secondary.copy(alpha = 0.06f))
+        } else {
+            listOf(primary.copy(alpha = 0.14f), Color.Transparent, secondary.copy(alpha = 0.07f))
+        },
+        swatchColors = listOf(surface, primary, secondary),
+        actionIconColors = listOf(primary, secondary, tertiary)
+    )
+}
+
 fun PanelStyle.visualSpec(light: Boolean = false): ThemeVisualSpec {
+    if (this == PanelStyle.CUSTOM) {
+        return buildCustomVisualSpec(
+            bgColorInt = Prefs.cachedCustomBgColor,
+            accentColorInt = Prefs.cachedCustomAccentColor,
+            isLight = Prefs.cachedCustomLight
+        )
+    }
+
     // Cristal es siempre vidrio oscuro esmerilado con texto blanco nítido,
     // incluso con Modo claro activo, para que las etiquetas nunca pierdan contraste.
     if (this == PanelStyle.GLASS) {
@@ -88,6 +155,85 @@ fun PanelStyle.visualSpec(light: Boolean = false): ThemeVisualSpec {
     }
 
     if (light) {
+        when (this) {
+            PanelStyle.PAPER -> return ThemeVisualSpec(
+                style = this,
+                primary = Color(0xFF9A3412),
+                onPrimary = Color(0xFFFFFBF2),
+                secondary = Color(0xFF1E3A5F),
+                tertiary = Color(0xFFB45309),
+                background = Color(0xFFF6F1E7),
+                surface = Color(0xFFFFFBF2),
+                surfaceVariant = Color(0xFFECE3D2),
+                onSurface = Color(0xFF1F1A14),
+                onSurfaceVariant = Color(0xFF5A5144),
+                outlineVariant = Color(0xFFC9B99F),
+                panelAlpha = 0.96f,
+                borderWidthDp = 1.15f,
+                borderColors = listOf(Color(0xFFFFFDF8), Color(0xFFC9B99F), Color(0xFF9A3412).copy(alpha = 0.30f)),
+                sheenColors = listOf(Color(0xFFFFFDF8).copy(alpha = 0.70f), Color(0xFFECE3D2).copy(alpha = 0.22f)),
+                swatchColors = listOf(Color(0xFFFFFBF2), Color(0xFF9A3412), Color(0xFF1E3A5F)),
+                actionIconColors = listOf(Color(0xFF9A3412), Color(0xFF1E3A5F))
+            )
+            PanelStyle.FOREST -> return ThemeVisualSpec(
+                style = this,
+                primary = Color(0xFF1E6B45),
+                onPrimary = Color.White,
+                secondary = Color(0xFF4D7C5D),
+                tertiary = Color(0xFF84A98C),
+                background = Color(0xFFEDF3EC),
+                surface = Color(0xFFF6FAF5),
+                surfaceVariant = Color(0xFFDCE8DB),
+                onSurface = Color(0xFF132218),
+                onSurfaceVariant = Color(0xFF3D5645),
+                outlineVariant = Color(0xFF9BB8A3),
+                panelAlpha = 0.95f,
+                borderWidthDp = 1.15f,
+                borderColors = listOf(Color.White.copy(alpha = 0.85f), Color(0xFF1E6B45).copy(alpha = 0.34f), Color(0xFF84A98C).copy(alpha = 0.30f)),
+                sheenColors = listOf(Color.White.copy(alpha = 0.60f), Color(0xFF1E6B45).copy(alpha = 0.06f)),
+                swatchColors = listOf(Color(0xFFF6FAF5), Color(0xFF1E6B45), Color(0xFF84A98C)),
+                actionIconColors = listOf(Color(0xFF1E6B45), Color(0xFF4D7C5D))
+            )
+            PanelStyle.CYBER -> return ThemeVisualSpec(
+                style = this,
+                primary = Color(0xFF4D7C0F),
+                onPrimary = Color.White,
+                secondary = Color(0xFF0284C7),
+                tertiary = Color(0xFF65A30D),
+                background = Color(0xFFEAEEF2),
+                surface = Color(0xFFF5F8FA),
+                surfaceVariant = Color(0xFFDCE3EA),
+                onSurface = Color(0xFF0F172A),
+                onSurfaceVariant = Color(0xFF475569),
+                outlineVariant = Color(0xFF94A3B8),
+                panelAlpha = 0.95f,
+                borderWidthDp = 1.25f,
+                borderColors = listOf(Color(0xFF4D7C0F).copy(alpha = 0.55f), Color(0xFF0284C7).copy(alpha = 0.35f), Color.White.copy(alpha = 0.80f)),
+                sheenColors = listOf(Color(0xFF65A30D).copy(alpha = 0.08f), Color.Transparent, Color(0xFF0284C7).copy(alpha = 0.06f)),
+                swatchColors = listOf(Color(0xFFF5F8FA), Color(0xFF4D7C0F), Color(0xFF0284C7)),
+                actionIconColors = listOf(Color(0xFF4D7C0F), Color(0xFF0284C7))
+            )
+            PanelStyle.TERRACOTTA -> return ThemeVisualSpec(
+                style = this,
+                primary = Color(0xFFC2410C),
+                onPrimary = Color.White,
+                secondary = Color(0xFF9A3412),
+                tertiary = Color(0xFFD97706),
+                background = Color(0xFFF7EEE8),
+                surface = Color(0xFFFFF7F2),
+                surfaceVariant = Color(0xFFEDDCD1),
+                onSurface = Color(0xFF261611),
+                onSurfaceVariant = Color(0xFF66483E),
+                outlineVariant = Color(0xFFD6B29E),
+                panelAlpha = 0.96f,
+                borderWidthDp = 1.15f,
+                borderColors = listOf(Color(0xFFFFFAF6), Color(0xFFC2410C).copy(alpha = 0.36f), Color(0xFFD97706).copy(alpha = 0.28f)),
+                sheenColors = listOf(Color(0xFFFFFAF6).copy(alpha = 0.65f), Color(0xFFC2410C).copy(alpha = 0.06f)),
+                swatchColors = listOf(Color(0xFFFFF7F2), Color(0xFFC2410C), Color(0xFFD97706)),
+                actionIconColors = listOf(Color(0xFFC2410C), Color(0xFFD97706))
+            )
+            else -> Unit
+        }
         val (primary, secondary, tertiary) = when (this) {
             PanelStyle.NEXO -> Triple(Color(0xFF4F46E5), Color(0xFF7C3AED), Color(0xFF06B6D4))
             PanelStyle.GLASS -> Triple(Color(0xFF1D5B79), Color(0xFF38BDF8), Color(0xFF64748B))
@@ -99,6 +245,11 @@ fun PanelStyle.visualSpec(light: Boolean = false): ThemeVisualSpec {
             PanelStyle.SUNSET -> Triple(Color(0xFFBE123C), Color(0xFFE11D48), Color(0xFFF97316))
             PanelStyle.ROSE -> Triple(Color(0xFF9D174D), Color(0xFFDB2777), Color(0xFFA855F7))
             PanelStyle.MONO -> Triple(Color(0xFF18181B), Color(0xFF52525B), Color(0xFF71717A))
+            PanelStyle.PAPER -> Triple(Color(0xFF9A3412), Color(0xFF1E3A5F), Color(0xFFB45309))
+            PanelStyle.FOREST -> Triple(Color(0xFF1E6B45), Color(0xFF4D7C5D), Color(0xFF84A98C))
+            PanelStyle.CYBER -> Triple(Color(0xFF4D7C0F), Color(0xFF0284C7), Color(0xFF65A30D))
+            PanelStyle.TERRACOTTA -> Triple(Color(0xFFC2410C), Color(0xFF9A3412), Color(0xFFD97706))
+            PanelStyle.CUSTOM -> Triple(Color(0xFF0284C7), Color(0xFF38BDF8), Color(0xFF64748B))
         }
         if (this == PanelStyle.LIQUID_GLASS) {
             return ThemeVisualSpec(
@@ -219,32 +370,32 @@ fun PanelStyle.visualSpec(light: Boolean = false): ThemeVisualSpec {
 
         PanelStyle.LIQUID_GLASS -> ThemeVisualSpec(
             style = this,
-            primary = Color(0xFFBBEAFF),
-            onPrimary = Color(0xFF0A2436),
-            secondary = Color(0xFF7DD3FC),
+            primary = Color(0xFF7DD3FC),
+            onPrimary = Color(0xFF062030),
+            secondary = Color(0xFF93C5FD),
             tertiary = Color(0xFFE9D5FF),
-            background = Color(0xFF182A3B),
-            surface = Color(0xFFE4F2FF),
-            surfaceVariant = Color(0x3DFFFFFF),
-            onSurface = Color(0xFFF8FCFF),
-            onSurfaceVariant = Color(0xFFEBF6FF),
-            outlineVariant = Color(0x99FFFFFF),
-            panelAlpha = 0.28f,
+            background = Color(0xFF0E1722),
+            surface = Color(0xFF162436),
+            surfaceVariant = Color(0xFF1F3249),
+            onSurface = Color(0xFFF3F8FF),
+            onSurfaceVariant = Color(0xFFBBD3EA),
+            outlineVariant = Color(0x99A5D8FF),
+            panelAlpha = 0.34f,
             borderWidthDp = 1.45f,
             borderColors = listOf(
-                Color(0xF5FFFFFF),
-                Color(0xB89BE7FF),
-                Color(0xA6D9B8FF),
-                Color(0xE0FFFFFF)
+                Color(0xD9FFFFFF),
+                Color(0x9E7DD3FC),
+                Color(0x88D9B8FF),
+                Color(0xCCFFFFFF)
             ),
             sheenColors = listOf(
-                Color(0x66FFFFFF),
-                Color(0x24A8E8FF),
-                Color(0x14D9B8FF),
-                Color(0x38FFFFFF)
+                Color(0x38FFFFFF),
+                Color(0x1CA8E8FF),
+                Color(0x10D9B8FF),
+                Color(0x22FFFFFF)
             ),
-            swatchColors = listOf(Color(0xFFE4F2FF), Color(0xFF9BE7FF), Color(0xFFD9B8FF)),
-            actionIconColors = listOf(Color.White, Color(0xFF9BE7FF), Color(0xFFD9B8FF))
+            swatchColors = listOf(Color(0xFF162436), Color(0xFF7DD3FC), Color(0xFFD9B8FF)),
+            actionIconColors = listOf(Color(0xFFF3F8FF), Color(0xFF7DD3FC), Color(0xFFD9B8FF))
         )
 
         PanelStyle.MINT -> ThemeVisualSpec(
@@ -438,6 +589,124 @@ fun PanelStyle.visualSpec(light: Boolean = false): ThemeVisualSpec {
             swatchColors = listOf(Color(0xFF050505), Color(0xFFF4F4F5), Color(0xFF71717A)),
             actionIconColors = listOf(Color.White, Color(0xFFE4E4E7), Color(0xFFA1A1AA))
         )
+
+        PanelStyle.PAPER -> ThemeVisualSpec(
+            style = this,
+            primary = Color(0xFFE6B87A),
+            onPrimary = Color(0xFF281906),
+            secondary = Color(0xFFC2956E),
+            tertiary = Color(0xFFD97706),
+            background = Color(0xFF14110D),
+            surface = Color(0xFF1F1A14),
+            surfaceVariant = Color(0xFF30281F),
+            onSurface = Color(0xFFF7F0E4),
+            onSurfaceVariant = Color(0xFFD1C3AE),
+            outlineVariant = Color(0xFF7A6A56),
+            panelAlpha = 0.92f,
+            borderWidthDp = 1.15f,
+            borderColors = listOf(
+                Color(0xFFE6B87A).copy(alpha = 0.48f),
+                Color(0xFFC2956E).copy(alpha = 0.18f),
+                Color.White.copy(alpha = 0.08f)
+            ),
+            sheenColors = listOf(
+                Color(0xFFE6B87A).copy(alpha = 0.12f),
+                Color.Transparent,
+                Color(0xFF7A6A56).copy(alpha = 0.08f)
+            ),
+            swatchColors = listOf(Color(0xFF1F1A14), Color(0xFFE6B87A), Color(0xFFC2956E)),
+            actionIconColors = listOf(Color(0xFFF7F0E4), Color(0xFFE6B87A), Color(0xFFC2956E))
+        )
+
+        PanelStyle.FOREST -> ThemeVisualSpec(
+            style = this,
+            primary = Color(0xFF74C69D),
+            onPrimary = Color(0xFF072416),
+            secondary = Color(0xFF52B788),
+            tertiary = Color(0xFFB7E4C7),
+            background = Color(0xFF0A140E),
+            surface = Color(0xFF122118),
+            surfaceVariant = Color(0xFF1E3527),
+            onSurface = Color(0xFFEAF5EC),
+            onSurfaceVariant = Color(0xFFB1CEB8),
+            outlineVariant = Color(0xFF406E53),
+            panelAlpha = 0.91f,
+            borderWidthDp = 1.15f,
+            borderColors = listOf(
+                Color(0xFF74C69D).copy(alpha = 0.50f),
+                Color(0xFF52B788).copy(alpha = 0.18f),
+                Color(0xFFB7E4C7).copy(alpha = 0.28f)
+            ),
+            sheenColors = listOf(
+                Color(0xFF74C69D).copy(alpha = 0.13f),
+                Color.Transparent,
+                Color(0xFF1B4332).copy(alpha = 0.16f)
+            ),
+            swatchColors = listOf(Color(0xFF122118), Color(0xFF74C69D), Color(0xFF52B788)),
+            actionIconColors = listOf(Color(0xFF74C69D), Color(0xFF52B788), Color(0xFFB7E4C7))
+        )
+
+        PanelStyle.CYBER -> ThemeVisualSpec(
+            style = this,
+            primary = Color(0xFFA3E635),
+            onPrimary = Color(0xFF132004),
+            secondary = Color(0xFF38BDF8),
+            tertiary = Color(0xFFBEF264),
+            background = Color(0xFF0B0F17),
+            surface = Color(0xFF121926),
+            surfaceVariant = Color(0xFF1E293B),
+            onSurface = Color(0xFFF8FAFC),
+            onSurfaceVariant = Color(0xFFB6C4D6),
+            outlineVariant = Color(0xFF4B6B28),
+            panelAlpha = 0.91f,
+            borderWidthDp = 1.35f,
+            borderColors = listOf(
+                Color(0xFFA3E635).copy(alpha = 0.68f),
+                Color(0xFF38BDF8).copy(alpha = 0.34f),
+                Color(0xFFBEF264).copy(alpha = 0.50f)
+            ),
+            sheenColors = listOf(
+                Color(0xFFA3E635).copy(alpha = 0.14f),
+                Color.Transparent,
+                Color(0xFF38BDF8).copy(alpha = 0.10f)
+            ),
+            swatchColors = listOf(Color(0xFF121926), Color(0xFFA3E635), Color(0xFF38BDF8)),
+            actionIconColors = listOf(Color(0xFFA3E635), Color(0xFF38BDF8), Color(0xFFBEF264))
+        )
+
+        PanelStyle.TERRACOTTA -> ThemeVisualSpec(
+            style = this,
+            primary = Color(0xFFEA7B52),
+            onPrimary = Color(0xFF2E1005),
+            secondary = Color(0xFFF59E0B),
+            tertiary = Color(0xFFFDBA74),
+            background = Color(0xFF160E0B),
+            surface = Color(0xFF231611),
+            surfaceVariant = Color(0xFF38231B),
+            onSurface = Color(0xFFFDF3EC),
+            onSurfaceVariant = Color(0xFFD9B9A8),
+            outlineVariant = Color(0xFF8C523D),
+            panelAlpha = 0.92f,
+            borderWidthDp = 1.15f,
+            borderColors = listOf(
+                Color(0xFFEA7B52).copy(alpha = 0.52f),
+                Color(0xFFF59E0B).copy(alpha = 0.20f),
+                Color(0xFFFDBA74).copy(alpha = 0.32f)
+            ),
+            sheenColors = listOf(
+                Color(0xFFEA7B52).copy(alpha = 0.14f),
+                Color.Transparent,
+                Color(0xFF7C2D12).copy(alpha = 0.16f)
+            ),
+            swatchColors = listOf(Color(0xFF231611), Color(0xFFEA7B52), Color(0xFFF59E0B)),
+            actionIconColors = listOf(Color(0xFFEA7B52), Color(0xFFF59E0B), Color(0xFFFDBA74))
+        )
+
+        PanelStyle.CUSTOM -> buildCustomVisualSpec(
+            bgColorInt = Prefs.cachedCustomBgColor,
+            accentColorInt = Prefs.cachedCustomAccentColor,
+            isLight = Prefs.cachedCustomLight
+        )
     }
 }
 
@@ -490,19 +759,24 @@ fun NexoTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    // Se suscribe a cambios en vivo de tema, modo claro y color dinámico.
+    // Se suscribe a cambios en vivo de tema, modo claro, alcance y color dinámico.
     val revision = Prefs.themeRevision
+    val panelsOnly = remember(revision) { Prefs.themePanelsOnly(context) }
     val style = rememberStyle(context, revision)
-    val lightPref = Prefs.panelLightBackground(context)
-    val dynamic = Prefs.appDynamicColor(context)
+    val lightPref = remember(revision) { Prefs.panelLightBackground(context) }
+    val dynamic = remember(revision) { Prefs.appDynamicColor(context) }
 
     val colorScheme = when {
         dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (lightPref) dynamicLightColorScheme(context) else dynamicDarkColorScheme(context)
         }
+        panelsOnly -> {
+            PanelStyle.NEXO.visualSpec(context, light = lightPref).toColorScheme(light = lightPref)
+        }
         else -> {
-            val useLight = lightPref && style != PanelStyle.GLASS
-            style.visualSpec(light = lightPref).toColorScheme(light = useLight)
+            val effectiveLight = if (style == PanelStyle.CUSTOM) Prefs.customThemeLight(context) else lightPref
+            val useLight = effectiveLight && style != PanelStyle.GLASS
+            style.visualSpec(context, light = lightPref).toColorScheme(light = useLight)
         }
     }
 
@@ -525,8 +799,9 @@ fun PanelTheme(
     @Suppress("UNUSED_VARIABLE")
     val revision = Prefs.themeRevision
     val light = lightOverride ?: Prefs.panelLightBackground(context)
-    val useLight = light && style != PanelStyle.GLASS
-    val spec = style.visualSpec(light = light)
+    val effectiveLight = if (style == PanelStyle.CUSTOM) Prefs.customThemeLight(context) else light
+    val useLight = effectiveLight && style != PanelStyle.GLASS
+    val spec = style.visualSpec(context, light = light)
     val scheme = spec.toColorScheme(light = useLight)
     MaterialTheme(colorScheme = scheme) {
         CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)

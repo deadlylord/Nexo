@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
@@ -600,6 +601,28 @@ fun SpotlightSearchContent(
                         Icon(
                             imageVector = Icons.Filled.PictureInPictureAlt,
                             contentDescription = "Menú de ventanas flotantes",
+                            tint = spec.primary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+
+            if (onOpenGestureSettings != null) {
+                Surface(
+                    onClick = {
+                        Haptics.perform(context)
+                        onOpenGestureSettings()
+                    },
+                    shape = CircleShape,
+                    color = searchPillBg,
+                    border = BorderStroke(0.8.dp, cardBorder),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = "Configuración",
                             tint = spec.primary,
                             modifier = Modifier.size(19.dp)
                         )

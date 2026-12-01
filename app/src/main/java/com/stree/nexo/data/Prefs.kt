@@ -53,6 +53,72 @@ object Prefs {
         themeRevision++
     }
 
+    fun themePanelsOnly(context: Context): Boolean =
+        prefs(context).getBoolean("theme_panels_only", false)
+
+    fun setThemePanelsOnly(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("theme_panels_only", enabled).apply()
+        themeRevision++
+    }
+
+    fun panelOpacity(context: Context): Float =
+        prefs(context).getFloat("panel_opacity", 0.88f).coerceIn(0.15f, 1.0f)
+
+    fun setPanelOpacity(context: Context, opacity: Float) {
+        prefs(context).edit().putFloat("panel_opacity", opacity.coerceIn(0.15f, 1.0f)).apply()
+        themeRevision++
+    }
+
+    fun backdropBlurRadius(context: Context): Int =
+        prefs(context).getInt("backdrop_blur_radius", 36).coerceIn(0, 80)
+
+    fun setBackdropBlurRadius(context: Context, radius: Int) {
+        prefs(context).edit().putInt("backdrop_blur_radius", radius.coerceIn(0, 80)).apply()
+    }
+
+    internal var cachedCustomBgColor: Int = 0xFF141824.toInt()
+        private set
+    internal var cachedCustomAccentColor: Int = 0xFF38BDF8.toInt()
+        private set
+    internal var cachedCustomLight: Boolean = false
+        private set
+
+    fun customThemeBgColor(context: Context): Int {
+        val value = prefs(context).getInt("custom_theme_bg_color", 0xFF141824.toInt())
+        cachedCustomBgColor = value
+        return value
+    }
+
+    fun setCustomThemeBgColor(context: Context, color: Int) {
+        cachedCustomBgColor = color
+        prefs(context).edit().putInt("custom_theme_bg_color", color).apply()
+        themeRevision++
+    }
+
+    fun customThemeAccentColor(context: Context): Int {
+        val value = prefs(context).getInt("custom_theme_accent_color", 0xFF38BDF8.toInt())
+        cachedCustomAccentColor = value
+        return value
+    }
+
+    fun setCustomThemeAccentColor(context: Context, color: Int) {
+        cachedCustomAccentColor = color
+        prefs(context).edit().putInt("custom_theme_accent_color", color).apply()
+        themeRevision++
+    }
+
+    fun customThemeLight(context: Context): Boolean {
+        val value = prefs(context).getBoolean("custom_theme_light", false)
+        cachedCustomLight = value
+        return value
+    }
+
+    fun setCustomThemeLight(context: Context, light: Boolean) {
+        cachedCustomLight = light
+        prefs(context).edit().putBoolean("custom_theme_light", light).apply()
+        themeRevision++
+    }
+
     fun panelPageOrder(context: Context): List<PanelPage> {
         val saved = runCatching {
             val array = JSONArray(prefs(context).getString("panel_page_order", "[]"))

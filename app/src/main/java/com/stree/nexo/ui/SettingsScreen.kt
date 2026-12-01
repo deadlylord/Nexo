@@ -36,9 +36,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -198,293 +202,326 @@ fun SettingsScreen(
     val usageGranted = remember(resumeTick) { UsageStore(context).hasUsageAccess() }
     val mediaAccessGranted = remember(resumeTick) { MediaControlService.isAuthorized(context) }
 
-    var activeFilter by remember(initialSection) { mutableStateOf(initialSection) }
+    val filters = SettingsSectionFilter.entries
+    val pagerState = rememberPagerState(
+        initialPage = initialSection.ordinal,
+        pageCount = { filters.size }
+    )
+    val scope = rememberCoroutineScope()
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // Cabecera y barra de categorías
-        item {
+    LaunchedEffect(initialSection) {
+        if (pagerState.currentPage != initialSection.ordinal) {
+            pagerState.animateScrollToPage(initialSection.ordinal)
+        }
+    }
+
+    val activeFilter = filters[pagerState.currentPage]
+    val selectFilter: (SettingsSectionFilter) -> Unit = { target ->
+        scope.launch {
+            pagerState.animateScrollToPage(target.ordinal)
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp)
+        ) {
             SettingsHeader(
                 activeFilter = activeFilter,
-                onSelectFilter = { activeFilter = it }
+                onSelectFilter = selectFilter
             )
         }
 
-        // En Resumen mostramos el estado general + tarjetas limpias por apartado
-        if (activeFilter == SettingsSectionFilter.OVERVIEW) {
-            item {
-                PanelHeroCard(
-                    panelEnabled = panelEnabled,
-                    panelSide = panelSide,
-                    overlayGranted = overlayGranted,
-                    batteryUnrestricted = batteryUnrestricted,
-                    onTogglePanel = onTogglePanel,
-                    onSideChange = onSideChange,
-                    onOpenOverlayPermission = onOpenOverlayPermission,
-                    onRequestBatteryExemption = onRequestBatteryExemption
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) { page ->
+            val filter = filters[page]
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 36.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                when (filter) {
+                    SettingsSectionFilter.OVERVIEW -> {
+                        item {
+                            PanelHeroCard(
+                                panelEnabled = panelEnabled,
+                                panelSide = panelSide,
+                                overlayGranted = overlayGranted,
+                                batteryUnrestricted = batteryUnrestricted,
+                                onTogglePanel = onTogglePanel,
+                                onSideChange = onSideChange,
+                                onOpenOverlayPermission = onOpenOverlayPermission,
+                                onRequestBatteryExemption = onRequestBatteryExemption
+                            )
+                        }
+                        item {
+                            SettingsCategoryHub(onSelect = selectFilter)
+                        }
+                        item {
+                            SettingsVersionFooter()
+                        }
+                    }
+
+                    SettingsSectionFilter.ISLAND -> {
+                        item {
+                            DynamicIslandCard()
+                        }
+                    }
+
+                    SettingsSectionFilter.GESTURES -> {
+                        item {
+                            EdgeGesturesCard()
+                        }
+                    }
+
+                    SettingsSectionFilter.TOUCH -> {
+                        item {
+                            EdgeLiveAlertsCard()
+                        }
+                        item {
+                            ActivationZoneCard(side = panelSide)
+                        }
+                    }
+
+                    SettingsSectionFilter.THEMES -> {
+                        item {
+                            PanelAppearanceCard(onRefresh = onRefresh)
+                        }
+                    }
+
+                    SettingsSectionFilter.PAGES -> {
+                        item {
+                            PanelOrderCard()
+                        }
+                    }
+
+                    SettingsSectionFilter.SYSTEM -> {
+                        item {
+                            SettingsSectionCard(
+                                title = "Búsqueda y respuesta",
+                                subtitle = "Contactos directos y respuesta háptica",
+                                icon = Icons.Filled.Search
+                            ) {
+                                SwitchRow(
+                                    title = "Buscar contactos",
+                                    subtitle = "Llama o abre WhatsApp desde los resultados. El permiso se solicita al usarlo.",
+                                    checked = contactsEnabled,
+                                    onCheckedChange = onToggleContacts
+                                )
+                                SectionDivider()
+                                SwitchRow(
+                                    title = "Respuesta háptica",
+                                    subtitle = "Vibración sutil al abrir resultados, fijar iconos o usar gestos del borde",
+                                    checked = hapticsEnabled,
+                                    onCheckedChange = onToggleHaptics
+                                )
+                            }
+                        }
+
+                        item {
+                            SettingsSectionCard(
+                                title = "Aprendizaje por uso y hora",
+                                subtitle = "Recientes, frecuentes y sugerencias horarias",
+                                icon = Icons.Filled.History,
+                                badgeText = if (usageGranted) "Activo" else "Opcional",
+                                badgeActive = usageGranted
+                            ) {
+                                Text(
+                                    text = "Nexo aprende de los accesos que abres y de la franja horaria. Si autorizas el acceso al uso de Android, también detecta las apps abiertas fuera de Nexo y habilita el gesto de volver a la última app.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    android.content.Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (usageGranted) Icons.Filled.CheckCircle else Icons.Filled.History,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(if (usageGranted) "Acceso al uso concedido" else "Autorizar acceso al uso")
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            SettingsSectionCard(
+                                title = "Control multimedia",
+                                subtitle = "Doble toque para abrir la app de música en reproducción",
+                                icon = Icons.Filled.MusicNote,
+                                badgeText = if (mediaAccessGranted) "Activo" else "Opcional",
+                                badgeActive = mediaAccessGranted
+                            ) {
+                                Text(
+                                    text = "Autoriza el acceso a notificaciones para detectar qué app está reproduciendo música y abrirla directamente al dar doble toque en el botón Reproducir/Pausar del panel.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    android.content.Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (mediaAccessGranted) Icons.Filled.CheckCircle else Icons.Filled.MusicNote,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(if (mediaAccessGranted) "Acceso multimedia concedido" else "Autorizar acceso multimedia")
+                                    }
+                                }
+                            }
+                        }
+
+                        if (shortcutsBlocked) {
+                            item {
+                                SettingsSectionCard(
+                                    title = "Atajos internos de apps",
+                                    subtitle = "Restricción del lanzador de Android",
+                                    icon = Icons.Filled.Home
+                                ) {
+                                    Text(
+                                        text = "Android solo permite leer los atajos internos de otras aplicaciones al lanzador predeterminado. Mientras tanto, puedes crear todos los atajos personalizados que quieras en la pestaña Atajos.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                    )
+                                    OutlinedButton(
+                                        onClick = onOpenHomeSettings,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Ajustes de pantalla de inicio")
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            SettingsSectionCard(
+                                title = "Índice local y teclado",
+                                subtitle = "Privacidad 100 % en el dispositivo",
+                                icon = Icons.Filled.Storage
+                            ) {
+                                Text(
+                                    text = "Todo el índice de aplicaciones, contactos y sugerencias se procesa localmente en tu teléfono. Nexo no envía datos a ningún servidor externo.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = onRefresh,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Reindexar ahora")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    android.content.Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Filled.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Teclado")
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            SettingsVersionFooter()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsVersionFooter() {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "N",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
-            item {
-                SettingsCategoryHub(onSelect = { activeFilter = it })
-            }
-        }
-
-        // Apartado 1: Isla Dinámica OLED y calibración de cámara
-        if (activeFilter == SettingsSectionFilter.ISLAND) {
-            item {
-                DynamicIslandCard()
-            }
-        }
-
-        // Apartado 2: Gestos personalizables del borde
-        if (activeFilter == SettingsSectionFilter.GESTURES) {
-            item {
-                EdgeGesturesCard()
-            }
-        }
-
-        // Apartado 3: Barra viva lateral y calibrador del tirador
-        if (activeFilter == SettingsSectionFilter.TOUCH) {
-            item {
-                EdgeLiveAlertsCard()
-            }
-            item {
-                ActivationZoneCard(side = panelSide)
-            }
-        }
-
-        // Apartado 4: Temas y apariencia del panel
-        if (activeFilter == SettingsSectionFilter.THEMES) {
-            item {
-                PanelAppearanceCard(onRefresh = onRefresh)
-            }
-        }
-
-        // Apartado 5: Orden y visibilidad de páginas del panel
-        if (activeFilter == SettingsSectionFilter.PAGES) {
-            item {
-                PanelOrderCard()
-            }
-        }
-
-        // Apartado 6: Sistema, permisos y diagnóstico
-        if (activeFilter == SettingsSectionFilter.SYSTEM) {
-            item {
-                SettingsSectionCard(
-                    title = "Búsqueda y respuesta",
-                    subtitle = "Contactos directos y respuesta háptica",
-                    icon = Icons.Filled.Search
-                ) {
-                    SwitchRow(
-                        title = "Buscar contactos",
-                        subtitle = "Llama o abre WhatsApp desde los resultados. El permiso se solicita al usarlo.",
-                        checked = contactsEnabled,
-                        onCheckedChange = onToggleContacts
-                    )
-                    SectionDivider()
-                    SwitchRow(
-                        title = "Respuesta háptica",
-                        subtitle = "Vibración sutil al abrir resultados, fijar iconos o usar gestos del borde",
-                        checked = hapticsEnabled,
-                        onCheckedChange = onToggleHaptics
-                    )
-                }
-            }
-
-            item {
-                SettingsSectionCard(
-                    title = "Aprendizaje por uso y hora",
-                    subtitle = "Recientes, frecuentes y sugerencias horarias",
-                    icon = Icons.Filled.History,
-                    badgeText = if (usageGranted) "Activo" else "Opcional",
-                    badgeActive = usageGranted
-                ) {
-                    Text(
-                        text = "Nexo aprende de los accesos que abres y de la franja horaria. Si autorizas el acceso al uso de Android, también detecta las apps abiertas fuera de Nexo y habilita el gesto de volver a la última app.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
-                                    )
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (usageGranted) Icons.Filled.CheckCircle else Icons.Filled.History,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (usageGranted) "Acceso al uso concedido" else "Autorizar acceso al uso")
-                        }
-                    }
-                }
-            }
-
-            item {
-                SettingsSectionCard(
-                    title = "Control multimedia",
-                    subtitle = "Doble toque para abrir la app de música en reproducción",
-                    icon = Icons.Filled.MusicNote,
-                    badgeText = if (mediaAccessGranted) "Activo" else "Opcional",
-                    badgeActive = mediaAccessGranted
-                ) {
-                    Text(
-                        text = "Autoriza el acceso a notificaciones para detectar qué app está reproduciendo música y abrirla directamente al dar doble toque en el botón Reproducir/Pausar del panel.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                    )
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = if (mediaAccessGranted) Icons.Filled.CheckCircle else Icons.Filled.MusicNote,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (mediaAccessGranted) "Acceso multimedia concedido" else "Autorizar acceso multimedia")
-                        }
-                    }
-                }
-            }
-
-            if (shortcutsBlocked) {
-                item {
-                    SettingsSectionCard(
-                        title = "Atajos internos de apps",
-                        subtitle = "Restricción del lanzador de Android",
-                        icon = Icons.Filled.Home
-                    ) {
-                        Text(
-                            text = "Android solo permite leer los atajos internos de otras aplicaciones al lanzador predeterminado. Mientras tanto, puedes crear todos los atajos personalizados que quieras en la pestaña Atajos.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        )
-                        OutlinedButton(
-                            onClick = onOpenHomeSettings,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Ajustes de pantalla de inicio")
-                        }
-                    }
-                }
-            }
-
-            item {
-                SettingsSectionCard(
-                    title = "Índice local y teclado",
-                    subtitle = "Privacidad 100 % en el dispositivo",
-                    icon = Icons.Filled.Storage
-                ) {
-                    Text(
-                        text = "Todo el índice de aplicaciones, contactos y sugerencias se procesa localmente en tu teléfono. Nexo no envía datos a ningún servidor externo.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = onRefresh,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Reindexar ahora")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)
-                                    )
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Filled.Keyboard, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Teclado")
-                        }
-                    }
-                }
-            }
-        }
-
-        // Pie informativo
-        item {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "N",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "Nexo · v${com.stree.nexo.BuildConfig.VERSION_NAME}",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Compilación ${com.stree.nexo.BuildConfig.VERSION_CODE} · Centro de control y lanzador lateral",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Nexo · v${com.stree.nexo.BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Compilación ${com.stree.nexo.BuildConfig.VERSION_CODE} · Centro de control y lanzador lateral",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -495,6 +532,11 @@ private fun SettingsHeader(
     activeFilter: SettingsSectionFilter,
     onSelectFilter: (SettingsSectionFilter) -> Unit
 ) {
+    val chipListState = rememberLazyListState()
+    LaunchedEffect(activeFilter) {
+        chipListState.animateScrollToItem(activeFilter.ordinal)
+    }
+
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -518,13 +560,12 @@ private fun SettingsHeader(
 
         Spacer(Modifier.height(10.dp))
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+        LazyRow(
+            state = chipListState,
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SettingsSectionFilter.entries.forEach { filter ->
+            items(SettingsSectionFilter.entries, key = { it.name }) { filter ->
                 val selected = filter == activeFilter
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -972,9 +1013,15 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
     var spacing by remember { mutableFloatStateOf(Prefs.panelItemSpacing(context).toFloat()) }
     var showLabels by remember { mutableStateOf(Prefs.panelShowLabels(context)) }
     var lightBackground by remember { mutableStateOf(Prefs.panelLightBackground(context)) }
+    var themePanelsOnly by remember { mutableStateOf(Prefs.themePanelsOnly(context)) }
     var dynamicColor by remember { mutableStateOf(Prefs.appDynamicColor(context)) }
     var animateIcons by remember { mutableStateOf(Prefs.animatePanelIcons(context)) }
     var spotlightOpacity by remember { mutableFloatStateOf(Prefs.spotlightOpacity(context)) }
+    var panelOpacity by remember { mutableFloatStateOf(Prefs.panelOpacity(context)) }
+    var backdropBlur by remember { mutableFloatStateOf(Prefs.backdropBlurRadius(context).toFloat()) }
+    var customBgColor by remember { mutableIntStateOf(Prefs.customThemeBgColor(context)) }
+    var customAccentColor by remember { mutableIntStateOf(Prefs.customThemeAccentColor(context)) }
+    var customLight by remember { mutableStateOf(Prefs.customThemeLight(context)) }
 
     val preview = PanelPreviewConfig(
         style = style,
@@ -984,7 +1031,8 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
         labels = showLabels,
         light = lightBackground,
         width = width,
-        height = height
+        height = height,
+        themeRevision = Prefs.themeRevision
     )
 
     SettingsSectionCard(
@@ -1058,11 +1106,49 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
                 }
             }
 
+            if (style == PanelStyle.CUSTOM) {
+                CustomThemeEditorBlock(
+                    bgColor = customBgColor,
+                    accentColor = customAccentColor,
+                    lightText = customLight,
+                    onSelectBg = { color ->
+                        Haptics.perform(context)
+                        customBgColor = color
+                        Prefs.setCustomThemeBgColor(context, color)
+                        EdgePanelService.refresh(context)
+                    },
+                    onSelectAccent = { color ->
+                        Haptics.perform(context)
+                        customAccentColor = color
+                        Prefs.setCustomThemeAccentColor(context, color)
+                        EdgePanelService.refresh(context)
+                    },
+                    onToggleLight = { isLight ->
+                        Haptics.perform(context)
+                        customLight = isLight
+                        Prefs.setCustomThemeLight(context, isLight)
+                        EdgePanelService.refresh(context)
+                    }
+                )
+            }
+
             // Vista previa interactiva del panel con el tema elegido
             PanelPreviewCard(preview)
         }
 
         Spacer(Modifier.height(6.dp))
+        SectionDivider()
+
+        SwitchRow(
+            title = "Aplicar tema solo a los paneles",
+            subtitle = "Mantiene la aplicación y los ajustes con el tema base; el estilo elegido se aplica solo al panel lateral y Spotlight",
+            checked = themePanelsOnly,
+            onCheckedChange = {
+                themePanelsOnly = it
+                Prefs.setThemePanelsOnly(context, it)
+            }
+        )
+
         SectionDivider()
 
         SwitchRow(
@@ -1225,6 +1311,34 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
                 onValueChange = { spotlightOpacity = it },
                 onValueChangeFinished = { Prefs.setSpotlightOpacity(context, spotlightOpacity) }
             )
+
+            SteppedSlider(
+                label = "Opacidad del panel",
+                valueText = "${(panelOpacity * 100).roundToInt()} %",
+                value = panelOpacity,
+                valueRange = 0.15f..1f,
+                stepAmount = 0.05f,
+                onValueChange = { panelOpacity = it },
+                onValueChangeFinished = { Prefs.setPanelOpacity(context, panelOpacity) }
+            )
+
+            SteppedSlider(
+                label = "Desenfoque detrás",
+                valueText = if (backdropBlur.roundToInt() == 0) "Desactivado" else "${backdropBlur.roundToInt()} px",
+                value = backdropBlur,
+                valueRange = 0f..80f,
+                stepAmount = 4f,
+                onValueChange = { backdropBlur = it },
+                onValueChangeFinished = { Prefs.setBackdropBlurRadius(context, backdropBlur.roundToInt()) }
+            )
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                Text(
+                    text = "El desenfoque detrás del panel requiere Android 12 o superior.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
+                )
+            }
         }
 
         SectionDivider()
@@ -1405,6 +1519,161 @@ private fun IconPackOptionRow(
 }
 
 @Composable
+private fun CustomThemeEditorBlock(
+    bgColor: Int,
+    accentColor: Int,
+    lightText: Boolean,
+    onSelectBg: (Int) -> Unit,
+    onSelectAccent: (Int) -> Unit,
+    onToggleLight: (Boolean) -> Unit
+) {
+    val bgOptions = remember {
+        listOf(
+            0xFF141824.toInt(), // Azul noche
+            0xFF0B0B0E.toInt(), // Obsidiana
+            0xFF1F1713.toInt(), // Espresso
+            0xFF122118.toInt(), // Bosque
+            0xFF1E1426.toInt(), // Ciruela
+            0xFFFFFBF2.toInt(), // Crema papel
+            0xFFF1F5F9.toInt(), // Niebla clara
+            0xFFFFFFFF.toInt()  // Blanco puro
+        )
+    }
+    val accentOptions = remember {
+        listOf(
+            0xFF38BDF8.toInt(), // Celeste
+            0xFF818CF8.toInt(), // Índigo
+            0xFF34D399.toInt(), // Esmeralda
+            0xFFA3E635.toInt(), // Lima neón
+            0xFFFBBF24.toInt(), // Ámbar
+            0xFFFB7185.toInt(), // Coral rosa
+            0xFFC084FC.toInt(), // Violeta
+            0xFFEA7B52.toInt()  // Terracota
+        )
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Personalizar mi tema",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Text(
+                text = "Color de fondo",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                bgOptions.forEach { colorInt ->
+                    val selected = colorInt == bgColor
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(colorInt))
+                            .border(
+                                width = if (selected) 2.5.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                shape = CircleShape
+                            )
+                            .clickable { onSelectBg(colorInt) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Seleccionado",
+                                tint = if (colorInt == 0xFFFFFBF2.toInt() || colorInt == 0xFFF1F5F9.toInt() || colorInt == 0xFFFFFFFF.toInt()) {
+                                    Color(0xFF141720)
+                                } else {
+                                    Color.White
+                                },
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Color de acento",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                accentOptions.forEach { colorInt ->
+                    val selected = colorInt == accentColor
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(Color(colorInt))
+                            .border(
+                                width = if (selected) 2.5.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.25f),
+                                shape = CircleShape
+                            )
+                            .clickable { onSelectAccent(colorInt) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Seleccionado",
+                                tint = Color(0xFF0E131A),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "Texto oscuro (fondo claro)",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (lightText) "Texto oscuro para fondos claros" else "Texto claro para fondos oscuros",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = lightText,
+                    onCheckedChange = onToggleLight
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ThemeSwatchCard(
     modifier: Modifier,
     option: PanelStyle,
@@ -1412,7 +1681,10 @@ private fun ThemeSwatchCard(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val spec = option.visualSpec(light = light)
+    val context = LocalContext.current
+    @Suppress("UNUSED_VARIABLE")
+    val revision = Prefs.themeRevision
+    val spec = option.visualSpec(context, light = light)
     val shape = RoundedCornerShape(16.dp)
     Surface(
         modifier = modifier
@@ -1491,12 +1763,14 @@ private data class PanelPreviewConfig(
     val labels: Boolean,
     val light: Boolean,
     val width: Float,
-    val height: Float
+    val height: Float,
+    val themeRevision: Int = 0
 )
 
 /** Vista previa en vivo del panel lateral con su acabado real multicapa. */
 @Composable
 private fun PanelPreviewCard(config: PanelPreviewConfig) {
+    val context = LocalContext.current
     val animatedScale by animateFloatAsState(
         targetValue = config.iconScale,
         animationSpec = tween(180),
@@ -1518,14 +1792,14 @@ private fun PanelPreviewCard(config: PanelPreviewConfig) {
         label = "preview-height"
     )
     AnimatedContent(
-        targetState = Triple(config.style, config.columns, config.labels to config.light),
+        targetState = Triple(config.style to config.themeRevision, config.columns, config.labels to config.light),
         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
         label = "panel-preview"
     ) { target ->
-        val previewStyle = target.first
+        val previewStyle = target.first.first
         val previewColumns = target.second
         val (previewLabels, previewLight) = target.third
-        val spec = previewStyle.visualSpec(light = previewLight)
+        val spec = previewStyle.visualSpec(context, light = previewLight)
         PanelTheme(previewStyle, lightOverride = previewLight) {
             Box(
                 modifier = Modifier
