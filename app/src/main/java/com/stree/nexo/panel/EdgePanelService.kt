@@ -215,6 +215,7 @@ class EdgePanelService : Service() {
                     gestureHandler.removeCallbacks(autoOpenUnlockRunnable)
                     gestureHandler.removeCallbacks(islandLiveTickRunnable)
                     islandView?.setScreenInteractive(false)
+                    handleView?.setScreenInteractive(false)
                     floatingBubble.setScreenInteractive(false)
                     if (Prefs.dynamicIslandHideOnLock(this@EdgePanelService)) collapseIslandExpansion()
                 }
@@ -222,6 +223,7 @@ class EdgePanelService : Service() {
                     isScreenInteractive = true
                     screenWasOff = false
                     islandView?.setScreenInteractive(true)
+                    handleView?.setScreenInteractive(true)
                     floatingBubble.setScreenInteractive(true)
                     if (Prefs.dynamicIslandHideOnLock(this@EdgePanelService)) refreshIslandIdleState()
                     scheduleAutoOpenOnUnlock()
@@ -229,6 +231,7 @@ class EdgePanelService : Service() {
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
                     islandView?.setScreenInteractive(true)
+                    handleView?.setScreenInteractive(true)
                     floatingBubble.setScreenInteractive(true)
                     // En equipos sin bloqueo de pantalla Android no envía ACTION_USER_PRESENT.
                     val locked = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
@@ -419,7 +422,8 @@ class EdgePanelService : Service() {
             if (!isScreenInteractive) return
             val view = islandView ?: return
             val mode = view.mode
-            val needsFastTick = mode == IslandMode.EXPANDED_MEDIA ||
+            val mediaPlaying = currentPlayback?.playing == true
+            val needsFastTick = (mode == IslandMode.EXPANDED_MEDIA && mediaPlaying) ||
                 mode == IslandMode.CALL ||
                 mode == IslandMode.STOPWATCH ||
                 (mode == IslandMode.EXPANDED_HUB && stopwatchRunning)
@@ -429,7 +433,7 @@ class EdgePanelService : Service() {
                     refreshIslandIdleState()
                 }
                 val interval = when {
-                    mode == IslandMode.EXPANDED_MEDIA && isLyricsCurrentlyOpen() && currentPlayback?.playing == true -> 200L
+                    mode == IslandMode.EXPANDED_MEDIA && isLyricsCurrentlyOpen() -> 200L
                     mode == IslandMode.EXPANDED_MEDIA -> 500L
                     else -> 1_000L
                 }
@@ -1656,30 +1660,35 @@ class EdgePanelService : Service() {
         val key = "$mixId|${playing.title}"
         if (key == lastRecordedMixKey) return
         lastRecordedMixKey = key
-        val artCopy = runCatching {
-            if (art.width > 128 || art.height > 128) {
-                Bitmap.createScaledBitmap(art, 120, 120, true)
-            } else {
-                art.copy(art.config ?: Bitmap.Config.ARGB_8888, false)
-            }
-        }.getOrNull() ?: return
+        val title = playing.title.ifBlank { artist }
+        val pkg = playing.packageName
         recentMixJob?.cancel()
         recentMixJob = gestureScope.launch(Dispatchers.IO) {
             val artPath = runCatching {
-                val dir = File(filesDir, "recent_mix_art").apply { mkdirs() }
-                val file = File(dir, "$mixId.jpg")
-                FileOutputStream(file).use { out ->
-                    artCopy.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                if (art.isRecycled) return@runCatching null
+                val scaled = if (art.width > 128 || art.height > 128) {
+                    Bitmap.createScaledBitmap(art, 120, 120, true)
+                } else {
+                    art
                 }
-                file.absolutePath
+                try {
+                    val dir = File(filesDir, "recent_mix_art").apply { mkdirs() }
+                    val file = File(dir, "$mixId.jpg")
+                    FileOutputStream(file).use { out ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                    }
+                    file.absolutePath
+                } finally {
+                    if (scaled !== art && !scaled.isRecycled) scaled.recycle()
+                }
             }.getOrNull()
             Prefs.recordRecentArtistMix(
                 applicationContext,
                 RecentArtistMix(
                     id = mixId,
                     artist = artist,
-                    title = playing.title.ifBlank { artist },
-                    packageName = playing.packageName,
+                    title = title,
+                    packageName = pkg,
                     artPath = artPath
                 )
             )
@@ -2146,6 +2155,7 @@ class EdgePanelService : Service() {
         updateHandleGestureExclusion(view)
 
         val activePlaying = currentPlayback?.takeIf { it.playing }
+        view.setScreenInteractive(isScreenInteractive)
         view.setMusicPlaying(
             playing = activePlaying != null,
             albumAccent = activePlaying?.let { extractAlbumPalette(it.albumArt)?.first }

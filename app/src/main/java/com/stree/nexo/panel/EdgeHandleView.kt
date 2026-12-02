@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -18,6 +19,7 @@ import android.view.animation.LinearInterpolator
 import androidx.compose.ui.graphics.toArgb
 import com.stree.nexo.data.ActivatorStyle
 import com.stree.nexo.data.PanelSide
+import com.stree.nexo.data.PanelStyle
 import com.stree.nexo.data.Prefs
 import com.stree.nexo.ui.theme.visualSpec
 import kotlin.math.PI
@@ -58,6 +60,8 @@ class EdgeHandleView(context: Context) : View(context) {
     private var musicPlaying = false
     private var musicAccentColor: Int? = null
     private var musicColorPhase = 0f
+    private var screenInteractive = true
+    private var windowVisible = true
 
     private var expandAnimator: ValueAnimator? = null
     private var waveAnimator: ValueAnimator? = null
@@ -65,6 +69,60 @@ class EdgeHandleView(context: Context) : View(context) {
     private var recentsAnimator: ValueAnimator? = null
     private var musicAnimator: ValueAnimator? = null
     private val musicHsv = FloatArray(3)
+
+    // Cache de tema y preferencias para evitar lecturas SharedPreferences o visualSpec() en onDraw()
+    private var cachedThemeRevision: Int = Int.MIN_VALUE
+    private var cachedPanelStyle: PanelStyle = PanelStyle.NEXO
+    private var cachedPanelLight: Boolean = false
+    private var cachedSpecPrimaryArgb: Int = 0
+    private var cachedSpecSecondaryArgb: Int = 0
+    private var cachedSurfaceArgb: Int = 0
+    private var cachedSyncTheme: Boolean = true
+    private var cachedActivatorColor: Int = 0xFF8B80FF.toInt()
+    private var cachedPrimaryArgb: Int = 0
+    private var cachedSecondaryArgb: Int = 0
+    private var cachedActivatorOpacity: Float = 0.92f
+    private var cachedActivatorStyle: ActivatorStyle = ActivatorStyle.PILL
+    private var cachedIndicatorWidthDp: Int = 6
+    private var cachedIndicatorHeightDp: Int = 64
+    private var cachedShowActivationArea: Boolean = false
+
+    // Cache de shaders y arrays prealocados para 0 asignaciones en onDraw()
+    private val shaderMatrix = Matrix()
+    private val expandGradColors = IntArray(2)
+    private var expandShader: LinearGradient? = null
+    private var expandShaderW = Float.NaN
+    private var expandShaderH = Float.NaN
+    private var expandShaderLeft = Float.NaN
+    private var expandShaderTop = Float.NaN
+    private var expandShaderC0 = 0
+    private var expandShaderC1 = 0
+
+    private val musicGradColors = IntArray(5)
+    private var musicShader: LinearGradient? = null
+    private var musicShaderSpan = Float.NaN
+    private var musicShaderC0 = 0
+    private var musicShaderC1 = 0
+    private var musicShaderC2 = 0
+    private var musicShaderC3 = 0
+    private var musicShaderAlpha = -1
+
+    private val idleGradColors = IntArray(2)
+    private var idleShader: LinearGradient? = null
+    private var idleShaderH = Float.NaN
+    private var idleShaderLeft = Float.NaN
+    private var idleShaderTop = Float.NaN
+    private var idleShaderC0 = 0
+    private var idleShaderC1 = 0
+
+    private val rimGradColors = IntArray(2)
+    private var rimShader: LinearGradient? = null
+    private var rimShaderW = Float.NaN
+    private var rimShaderH = Float.NaN
+    private var rimShaderLeft = Float.NaN
+    private var rimShaderTop = Float.NaN
+    private var rimShaderC0 = 0
+    private var rimShaderC1 = 0
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -94,6 +152,10 @@ class EdgeHandleView(context: Context) : View(context) {
     private val tempRect = RectF()
     private val clipPath = Path()
     private val glyphPath = Path()
+
+    init {
+        loadThemeCache()
+    }
 
     fun showLiveAlert(
         mode: EdgeLiveMode,
@@ -150,6 +212,11 @@ class EdgeHandleView(context: Context) : View(context) {
     fun restartLastAppHoldProgress(holdDurationMs: Long) {
         holdAnimator?.cancel()
         holdProgress = 0f
+        if (!canAnimateLoop()) {
+            holdAnimator = null
+            invalidate()
+            return
+        }
         holdAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = holdDurationMs.coerceAtLeast(120L)
             interpolator = LinearInterpolator()
@@ -168,6 +235,12 @@ class EdgeHandleView(context: Context) : View(context) {
             holdAnimator?.cancel()
         }
         recentsAnimator?.cancel()
+        if (!canAnimateLoop()) {
+            recentsAnimator = null
+            recentsHighlightProgress = if (selected) 1f else 0f
+            invalidate()
+            return
+        }
         recentsAnimator = ValueAnimator.ofFloat(recentsHighlightProgress, if (selected) 1f else 0f).apply {
             duration = 140L
             interpolator = DecelerateInterpolator(1.6f)
@@ -208,24 +281,94 @@ class EdgeHandleView(context: Context) : View(context) {
         }
     }
 
+    fun setScreenInteractive(interactive: Boolean) {
+        if (screenInteractive == interactive) return
+        screenInteractive = interactive
+        syncLoopAnimators()
+        if (interactive && windowVisible && visibility == View.VISIBLE) {
+            invalidate()
+        }
+    }
+
+    fun refreshThemeCache() {
+        loadThemeCache()
+        invalidate()
+    }
+
+    private fun loadThemeCache() {
+        cachedThemeRevision = Prefs.themeRevision
+        cachedPanelStyle = Prefs.panelStyle(context)
+        cachedPanelLight = Prefs.panelLightBackground(context)
+        val spec = cachedPanelStyle.visualSpec(context, light = cachedPanelLight)
+        cachedSpecPrimaryArgb = spec.primary.toArgb()
+        cachedSpecSecondaryArgb = spec.secondary.toArgb()
+        cachedSurfaceArgb = spec.surface.toArgb()
+        cachedSyncTheme = Prefs.activatorSyncTheme(context)
+        cachedActivatorColor = Prefs.activatorColor(context)
+        cachedPrimaryArgb = if (cachedSyncTheme) cachedSpecPrimaryArgb else cachedActivatorColor
+        cachedSecondaryArgb = if (cachedSyncTheme) cachedSpecSecondaryArgb else shiftColorBrighter(cachedPrimaryArgb)
+        cachedActivatorOpacity = Prefs.activatorOpacity(context)
+        cachedActivatorStyle = Prefs.activatorStyle(context)
+        cachedIndicatorWidthDp = Prefs.indicatorWidth(context)
+        cachedIndicatorHeightDp = Prefs.indicatorHeight(context)
+        cachedShowActivationArea = Prefs.showActivationArea(context)
+    }
+
+    private fun canAnimateLoop(): Boolean =
+        screenInteractive && windowVisible && visibility == View.VISIBLE
+
+    private fun syncLoopAnimators() {
+        if (canAnimateLoop()) {
+            if (musicPlaying && musicAnimator?.isRunning != true) {
+                startMusicAnimator()
+            }
+            if (isShowingLiveAlert() && expandProgress > 0.05f && waveAnimator?.isRunning != true) {
+                startWave()
+            }
+        } else {
+            stopLoopAnimators()
+        }
+    }
+
+    private fun startMusicAnimator() {
+        musicAnimator?.cancel()
+        musicAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 2200L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            currentPlayTime = (musicColorPhase.coerceIn(0f, 1f) * 2200f).toLong().coerceIn(0L, 2199L)
+            addUpdateListener {
+                musicColorPhase = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun stopLoopAnimators() {
+        musicAnimator?.cancel()
+        musicAnimator = null
+        waveAnimator?.cancel()
+        waveAnimator = null
+        holdAnimator?.cancel()
+        holdAnimator = null
+        recentsAnimator?.cancel()
+        recentsAnimator = null
+    }
+
     fun setMusicPlaying(playing: Boolean, albumAccent: Int? = null) {
         if (playing) {
             val accentChanged = musicAccentColor != albumAccent
             musicAccentColor = albumAccent
-            if (!musicPlaying || musicAnimator?.isRunning != true) {
-                musicPlaying = true
-                musicAnimator?.cancel()
-                musicAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 2200L
-                    repeatCount = ValueAnimator.INFINITE
-                    interpolator = LinearInterpolator()
-                    addUpdateListener {
-                        musicColorPhase = it.animatedValue as Float
-                        invalidate()
-                    }
-                    start()
+            val wasPlaying = musicPlaying
+            musicPlaying = true
+            if (canAnimateLoop()) {
+                if (!wasPlaying || musicAnimator?.isRunning != true) {
+                    startMusicAnimator()
+                } else if (accentChanged) {
+                    invalidate()
                 }
-            } else if (accentChanged) {
+            } else if (!wasPlaying || accentChanged) {
                 invalidate()
             }
         } else {
@@ -270,6 +413,10 @@ class EdgeHandleView(context: Context) : View(context) {
 
     private fun startWave() {
         waveAnimator?.cancel()
+        if (!canAnimateLoop()) {
+            waveAnimator = null
+            return
+        }
         waveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1350L
             repeatCount = ValueAnimator.INFINITE
@@ -282,44 +429,62 @@ class EdgeHandleView(context: Context) : View(context) {
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        loadThemeCache()
+        syncLoopAnimators()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = visibility == View.VISIBLE
+        syncLoopAnimators()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (changedView === this) {
+            syncLoopAnimators()
+        }
+    }
+
     override fun onDetachedFromWindow() {
         expandAnimator?.cancel()
-        waveAnimator?.cancel()
-        holdAnimator?.cancel()
-        recentsAnimator?.cancel()
-        musicAnimator?.cancel()
-        musicAnimator = null
+        expandAnimator = null
+        stopLoopAnimators()
         super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
 
-        if (Prefs.showActivationArea(context) && expandProgress < 0.05f) {
+        if (cachedThemeRevision != Prefs.themeRevision) {
+            loadThemeCache()
+        }
+
+        if (cachedShowActivationArea && expandProgress < 0.05f) {
             canvas.drawColor(Color.argb(65, 80, 160, 255))
         }
 
-        val spec = Prefs.panelStyle(context).visualSpec(context, light = Prefs.panelLightBackground(context))
-        val syncTheme = Prefs.activatorSyncTheme(context)
-        val primaryArgb = if (syncTheme) spec.primary.toArgb() else Prefs.activatorColor(context)
-        val secondaryArgb = if (syncTheme) spec.secondary.toArgb() else shiftColorBrighter(primaryArgb)
-        val surfaceArgb = spec.surface.toArgb()
+        val primaryArgb = cachedPrimaryArgb
+        val secondaryArgb = cachedSecondaryArgb
+        val surfaceArgb = cachedSurfaceArgb
 
         val activeAccent = customAccentColor ?: when (liveMode) {
-            EdgeLiveMode.CLIPBOARD -> spec.primary.toArgb()
-            EdgeLiveMode.SCREENSHOT -> spec.secondary.toArgb()
+            EdgeLiveMode.CLIPBOARD -> cachedSpecPrimaryArgb
+            EdgeLiveMode.SCREENSHOT -> cachedSpecSecondaryArgb
             EdgeLiveMode.NOTIFICATION -> primaryArgb
             EdgeLiveMode.BACK_PULL -> primaryArgb
-            EdgeLiveMode.LAST_APP_PREVIEW -> spec.primary.toArgb()
+            EdgeLiveMode.LAST_APP_PREVIEW -> cachedSpecPrimaryArgb
             EdgeLiveMode.IDLE -> primaryArgb
         }
 
-        val style = Prefs.activatorStyle(context)
+        val style = cachedActivatorStyle
         val compact = style == ActivatorStyle.CIRCLE || style == ActivatorStyle.ICON
         val idleW = if (compact) dp(24f).coerceAtMost(width.toFloat())
-            else dp(Prefs.indicatorWidth(context).toFloat()).coerceAtMost(width.toFloat())
+            else dp(cachedIndicatorWidthDp.toFloat()).coerceAtMost(width.toFloat())
         val idleH = if (compact) idleW.coerceAtMost(height.toFloat())
-            else dp(Prefs.indicatorHeight(context).toFloat()).coerceAtMost(height.toFloat())
+            else dp(cachedIndicatorHeightDp.toFloat()).coerceAtMost(height.toFloat())
 
         val expandedW = dp(
             when (liveMode) {
@@ -369,11 +534,13 @@ class EdgeHandleView(context: Context) : View(context) {
         if (expandProgress > 0.08f) {
             val topColor = blendColors(surfaceArgb, activeAccent, 0.34f * expandProgress)
             val botColor = blendColors(surfaceArgb, secondaryArgb, 0.22f * expandProgress)
-            fillPaint.shader = LinearGradient(
-                pillBounds.left, pillBounds.top, pillBounds.right, pillBounds.bottom,
-                intArrayOf(withAlpha(topColor, 236), withAlpha(botColor, 224)),
-                null,
-                Shader.TileMode.CLAMP
+            fillPaint.shader = obtainExpandShader(
+                pillBounds.left,
+                pillBounds.top,
+                pillBounds.right,
+                pillBounds.bottom,
+                withAlpha(topColor, 236),
+                withAlpha(botColor, 224)
             )
         } else if (musicPlaying) {
             val c0 = musicAccentColor ?: primaryArgb
@@ -398,45 +565,46 @@ class EdgeHandleView(context: Context) : View(context) {
             val gr = cornerRadius + glowSpread
             canvas.drawRoundRect(waveRect, gr, gr, glowPaint)
 
-            val baseAlpha = (Prefs.activatorOpacity(context) * 245f).toInt().coerceIn(110, 255)
+            val baseAlpha = (cachedActivatorOpacity * 245f).toInt().coerceIn(110, 255)
             val span = curH.coerceAtLeast(1f)
             val offset = musicColorPhase * span
-            fillPaint.shader = LinearGradient(
-                pillBounds.left, pillBounds.top + offset,
-                pillBounds.left, pillBounds.top + span + offset,
-                intArrayOf(
-                    withAlpha(c0, baseAlpha),
-                    withAlpha(c1, baseAlpha),
-                    withAlpha(c3, baseAlpha),
-                    withAlpha(c2, baseAlpha),
-                    withAlpha(c0, baseAlpha)
-                ),
-                null,
-                Shader.TileMode.REPEAT
+            fillPaint.shader = obtainMusicShader(
+                pillBounds.left,
+                pillBounds.top + offset,
+                span,
+                c0,
+                c1,
+                c2,
+                c3,
+                baseAlpha
             )
         } else {
-            val baseAlpha = (Prefs.activatorOpacity(context) * 235f).toInt().coerceIn(60, 255)
-            fillPaint.shader = LinearGradient(
-                pillBounds.left, pillBounds.top, pillBounds.left, pillBounds.bottom,
-                intArrayOf(withAlpha(primaryArgb, baseAlpha), withAlpha(secondaryArgb, baseAlpha)),
-                null,
-                Shader.TileMode.CLAMP
+            val baseAlpha = (cachedActivatorOpacity * 235f).toInt().coerceIn(60, 255)
+            fillPaint.shader = obtainIdleShader(
+                pillBounds.left,
+                pillBounds.top,
+                pillBounds.bottom,
+                withAlpha(primaryArgb, baseAlpha),
+                withAlpha(secondaryArgb, baseAlpha)
             )
         }
         canvas.drawRoundRect(pillBounds, cornerRadius, cornerRadius, fillPaint)
+        fillPaint.shader = null
 
         // Borde especular luminoso
         rimPaint.strokeWidth = dp(if (expandProgress > 0.2f) 1.4f else 0.9f)
-        rimPaint.shader = LinearGradient(
-            pillBounds.left, pillBounds.top, pillBounds.right, pillBounds.bottom,
-            intArrayOf(
-                withAlpha(Color.WHITE, if (expandProgress > 0.2f) 175 else 110),
-                withAlpha(activeAccent, if (expandProgress > 0.2f) 210 else 90)
-            ),
-            null,
-            Shader.TileMode.CLAMP
+        val rimC0 = withAlpha(Color.WHITE, if (expandProgress > 0.2f) 175 else 110)
+        val rimC1 = withAlpha(activeAccent, if (expandProgress > 0.2f) 210 else 90)
+        rimPaint.shader = obtainRimShader(
+            pillBounds.left,
+            pillBounds.top,
+            pillBounds.right,
+            pillBounds.bottom,
+            rimC0,
+            rimC1
         )
         canvas.drawRoundRect(pillBounds, cornerRadius, cornerRadius, rimPaint)
+        rimPaint.shader = null
 
         val cx = pillBounds.centerX()
         val cy = pillBounds.centerY()
@@ -455,12 +623,11 @@ class EdgeHandleView(context: Context) : View(context) {
                 iconPaint.color = withAlpha(Color.WHITE, idleAlpha)
                 iconPaint.strokeWidth = dp(1.7f)
                 val dir = if (side == PanelSide.START) 1f else -1f
-                val path = Path().apply {
-                    moveTo(cx - dir * idleW * .12f, cy - idleH * .22f)
-                    lineTo(cx + dir * idleW * .14f, cy)
-                    lineTo(cx - dir * idleW * .12f, cy + idleH * .22f)
-                }
-                canvas.drawPath(path, iconPaint)
+                glyphPath.reset()
+                glyphPath.moveTo(cx - dir * idleW * .12f, cy - idleH * .22f)
+                glyphPath.lineTo(cx + dir * idleW * .14f, cy)
+                glyphPath.lineTo(cx - dir * idleW * .12f, cy + idleH * .22f)
+                canvas.drawPath(glyphPath, iconPaint)
             }
         }
 
@@ -566,13 +733,161 @@ class EdgeHandleView(context: Context) : View(context) {
         canvas.restore()
     }
 
+    private fun obtainExpandShader(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        c0: Int,
+        c1: Int
+    ): LinearGradient {
+        val w = (right - left).coerceAtLeast(1f)
+        val h = (bottom - top).coerceAtLeast(1f)
+        var shader = expandShader
+        if (shader == null ||
+            expandShaderW != w ||
+            expandShaderH != h ||
+            expandShaderC0 != c0 ||
+            expandShaderC1 != c1
+        ) {
+            expandGradColors[0] = c0
+            expandGradColors[1] = c1
+            shader = LinearGradient(0f, 0f, w, h, expandGradColors, null, Shader.TileMode.CLAMP)
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            expandShader = shader
+            expandShaderW = w
+            expandShaderH = h
+            expandShaderC0 = c0
+            expandShaderC1 = c1
+            expandShaderLeft = left
+            expandShaderTop = top
+        } else if (expandShaderLeft != left || expandShaderTop != top) {
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            expandShaderLeft = left
+            expandShaderTop = top
+        }
+        return shader
+    }
+
+    private fun obtainMusicShader(
+        left: Float,
+        topWithOffset: Float,
+        span: Float,
+        c0: Int,
+        c1: Int,
+        c2: Int,
+        c3: Int,
+        baseAlpha: Int
+    ): LinearGradient {
+        var shader = musicShader
+        if (shader == null ||
+            musicShaderSpan != span ||
+            musicShaderC0 != c0 ||
+            musicShaderC1 != c1 ||
+            musicShaderC2 != c2 ||
+            musicShaderC3 != c3 ||
+            musicShaderAlpha != baseAlpha
+        ) {
+            musicGradColors[0] = withAlpha(c0, baseAlpha)
+            musicGradColors[1] = withAlpha(c1, baseAlpha)
+            musicGradColors[2] = withAlpha(c3, baseAlpha)
+            musicGradColors[3] = withAlpha(c2, baseAlpha)
+            musicGradColors[4] = musicGradColors[0]
+            shader = LinearGradient(0f, 0f, 0f, span, musicGradColors, null, Shader.TileMode.REPEAT)
+            musicShader = shader
+            musicShaderSpan = span
+            musicShaderC0 = c0
+            musicShaderC1 = c1
+            musicShaderC2 = c2
+            musicShaderC3 = c3
+            musicShaderAlpha = baseAlpha
+        }
+        shaderMatrix.setTranslate(left, topWithOffset)
+        shader.setLocalMatrix(shaderMatrix)
+        return shader
+    }
+
+    private fun obtainIdleShader(
+        left: Float,
+        top: Float,
+        bottom: Float,
+        c0: Int,
+        c1: Int
+    ): LinearGradient {
+        val h = (bottom - top).coerceAtLeast(1f)
+        var shader = idleShader
+        if (shader == null ||
+            idleShaderH != h ||
+            idleShaderC0 != c0 ||
+            idleShaderC1 != c1
+        ) {
+            idleGradColors[0] = c0
+            idleGradColors[1] = c1
+            shader = LinearGradient(0f, 0f, 0f, h, idleGradColors, null, Shader.TileMode.CLAMP)
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            idleShader = shader
+            idleShaderH = h
+            idleShaderC0 = c0
+            idleShaderC1 = c1
+            idleShaderLeft = left
+            idleShaderTop = top
+        } else if (idleShaderLeft != left || idleShaderTop != top) {
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            idleShaderLeft = left
+            idleShaderTop = top
+        }
+        return shader
+    }
+
+    private fun obtainRimShader(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        c0: Int,
+        c1: Int
+    ): LinearGradient {
+        val w = (right - left).coerceAtLeast(1f)
+        val h = (bottom - top).coerceAtLeast(1f)
+        var shader = rimShader
+        if (shader == null ||
+            rimShaderW != w ||
+            rimShaderH != h ||
+            rimShaderC0 != c0 ||
+            rimShaderC1 != c1
+        ) {
+            rimGradColors[0] = c0
+            rimGradColors[1] = c1
+            shader = LinearGradient(0f, 0f, w, h, rimGradColors, null, Shader.TileMode.CLAMP)
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            rimShader = shader
+            rimShaderW = w
+            rimShaderH = h
+            rimShaderC0 = c0
+            rimShaderC1 = c1
+            rimShaderLeft = left
+            rimShaderTop = top
+        } else if (rimShaderLeft != left || rimShaderTop != top) {
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            rimShaderLeft = left
+            rimShaderTop = top
+        }
+        return shader
+    }
+
     private fun drawClipboardGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, alpha: Int) {
         iconPaint.color = withAlpha(Color.WHITE, alpha)
         iconPaint.strokeWidth = dp(1.9f)
-        val body = RectF(cx - r * 0.72f, cy - r * 0.75f, cx + r * 0.72f, cy + r * 0.92f)
-        canvas.drawRoundRect(body, dp(3f), dp(3f), iconPaint)
-        val clip = RectF(cx - r * 0.34f, cy - r * 1.02f, cx + r * 0.34f, cy - r * 0.56f)
-        canvas.drawRoundRect(clip, dp(2f), dp(2f), iconPaint)
+        tempRect.set(cx - r * 0.72f, cy - r * 0.75f, cx + r * 0.72f, cy + r * 0.92f)
+        canvas.drawRoundRect(tempRect, dp(3f), dp(3f), iconPaint)
+        tempRect.set(cx - r * 0.34f, cy - r * 1.02f, cx + r * 0.34f, cy - r * 0.56f)
+        canvas.drawRoundRect(tempRect, dp(2f), dp(2f), iconPaint)
         canvas.drawLine(cx - r * 0.36f, cy + r * 0.02f, cx + r * 0.36f, cy + r * 0.02f, iconPaint)
         canvas.drawLine(cx - r * 0.36f, cy + r * 0.42f, cx + r * 0.22f, cy + r * 0.42f, iconPaint)
     }
@@ -582,28 +897,27 @@ class EdgeHandleView(context: Context) : View(context) {
         iconPaint.strokeWidth = dp(2f)
         val b = r * 0.85f
         val arm = r * 0.42f
-        val path = Path().apply {
-            moveTo(cx - b, cy - b + arm); lineTo(cx - b, cy - b); lineTo(cx - b + arm, cy - b)
-            moveTo(cx + b - arm, cy - b); lineTo(cx + b, cy - b); lineTo(cx + b, cy - b + arm)
-            moveTo(cx + b, cy + b - arm); lineTo(cx + b, cy + b); lineTo(cx + b - arm, cy + b)
-            moveTo(cx - b + arm, cy + b); lineTo(cx - b, cy + b); lineTo(cx - b, cy + b - arm)
-        }
-        canvas.drawPath(path, iconPaint)
+        glyphPath.reset()
+        glyphPath.moveTo(cx - b, cy - b + arm); glyphPath.lineTo(cx - b, cy - b); glyphPath.lineTo(cx - b + arm, cy - b)
+        glyphPath.moveTo(cx + b - arm, cy - b); glyphPath.lineTo(cx + b, cy - b); glyphPath.lineTo(cx + b, cy - b + arm)
+        glyphPath.moveTo(cx + b, cy + b - arm); glyphPath.lineTo(cx + b, cy + b); glyphPath.lineTo(cx + b - arm, cy + b)
+        glyphPath.moveTo(cx - b + arm, cy + b); glyphPath.lineTo(cx - b, cy + b); glyphPath.lineTo(cx - b, cy + b - arm)
+        canvas.drawPath(glyphPath, iconPaint)
         canvas.drawCircle(cx, cy, r * 0.26f, iconPaint)
     }
 
     private fun drawBellGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, alpha: Int) {
         iconPaint.color = withAlpha(Color.WHITE, alpha)
         iconPaint.strokeWidth = dp(1.9f)
-        val path = Path().apply {
-            moveTo(cx - r * 0.65f, cy + r * 0.45f)
-            lineTo(cx - r * 0.52f, cy - r * 0.25f)
-            quadTo(cx, cy - r * 1.05f, cx + r * 0.52f, cy - r * 0.25f)
-            lineTo(cx + r * 0.65f, cy + r * 0.45f)
-            close()
-        }
-        canvas.drawPath(path, iconPaint)
-        canvas.drawCircle(cx, cy + r * 0.78f, dp(1.6f), dotPaint.apply { color = withAlpha(Color.WHITE, alpha) })
+        glyphPath.reset()
+        glyphPath.moveTo(cx - r * 0.65f, cy + r * 0.45f)
+        glyphPath.lineTo(cx - r * 0.52f, cy - r * 0.25f)
+        glyphPath.quadTo(cx, cy - r * 1.05f, cx + r * 0.52f, cy - r * 0.25f)
+        glyphPath.lineTo(cx + r * 0.65f, cy + r * 0.45f)
+        glyphPath.close()
+        canvas.drawPath(glyphPath, iconPaint)
+        dotPaint.color = withAlpha(Color.WHITE, alpha)
+        canvas.drawCircle(cx, cy + r * 0.78f, dp(1.6f), dotPaint)
     }
 
     private fun drawSwapGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, alpha: Int) {

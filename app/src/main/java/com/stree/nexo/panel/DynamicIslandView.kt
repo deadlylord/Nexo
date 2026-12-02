@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -188,11 +189,25 @@ class DynamicIslandView(context: Context) : View(context) {
     private var windowVisible = true
 
     // Preferencias cacheadas para no tocar SharedPreferences dentro de onDraw() a 60fps
+    private var cachedThemeRevision: Int = Prefs.themeRevision
     private var cachedPanelStyle: PanelStyle = Prefs.panelStyle(context)
     private var cachedUseTheme: Boolean = Prefs.dynamicIslandUseTheme(context)
     private var cachedCameraGapDp: Int = Prefs.dynamicIslandCameraGap(context)
     private var cachedIdleHeightDp: Int = Prefs.dynamicIslandIdleHeight(context)
     private var cachedNotificationPill: Boolean = Prefs.islandNotificationPill(context)
+
+    // Cache de ThemeVisualSpec y arreglos de color (invalidado solo cuando cambia estilo/revisión/tema custom)
+    private var cachedVisualSpec: ThemeVisualSpec? = null
+    private var cachedSpecStyle: PanelStyle? = null
+    private var cachedCustomBgColor: Int = Prefs.cachedCustomBgColor
+    private var cachedCustomAccentColor: Int = Prefs.cachedCustomAccentColor
+    private var cachedCustomLight: Boolean = Prefs.cachedCustomLight
+    private var cachedSpecPrimaryArgb: Int = 0
+    private var cachedSpecSecondaryArgb: Int = 0
+    private var cachedSpecSurfaceArgb: Int = 0
+    private var cachedSheenColors: IntArray = IntArray(0)
+    private var cachedBorderColors: IntArray = IntArray(0)
+    private var cachedSpecGeneration: Int = 0
 
     // Estado de transición animada de letras
     private var prevLyricsPrimary: String = ""
@@ -256,16 +271,22 @@ class DynamicIslandView(context: Context) : View(context) {
     private val lyricsToggleRect = RectF()
     private val lyricsPreviousRect = RectF()
     private val lyricsNextRect = RectF()
-    private var lyricsLayoutKey: List<Any>? = null
+    private var lyricsLayoutText: String? = null
+    private var lyricsLayoutWidth: Int = -1
+    private var lyricsLayoutSize: Float = Float.NaN
     private var lyricsLayout: StaticLayout? = null
-    private var prevLyricsLayoutKey: List<Any>? = null
+    private var prevLyricsLayoutText: String? = null
+    private var prevLyricsLayoutWidth: Int = -1
+    private var prevLyricsLayoutSize: Float = Float.NaN
     private var prevLyricsLayout: StaticLayout? = null
     private val seekBarRect = RectF()
     private val seekBarHitRect = RectF()
     private val notifFloatBtnRect = RectF()
     private val notifDismissBtnRect = RectF()
     private val notifActionRects = Array(2) { RectF() }
-    private var notifPreviewLayoutKey: List<Any>? = null
+    private var notifPreviewLayoutText: String? = null
+    private var notifPreviewLayoutWidth: Int = -1
+    private var notifPreviewLayoutSize: Float = Float.NaN
     private var notifPreviewLayout: StaticLayout? = null
     private val hubTileRects = Array(6) { RectF() }
     private var backgroundAlpha = 255
@@ -348,6 +369,52 @@ class DynamicIslandView(context: Context) : View(context) {
     private val glyphPath = Path()
     private val wavePath = Path()
     private val iconRect = RectF()
+
+    // Cache de gradientes y arreglos reutilizables para evitar asignaciones por frame en onDraw()
+    private val shaderMatrix = Matrix()
+    private val capsuleSheenShaders = arrayOfNulls<LinearGradient>(2)
+    private val capsuleSheenSpecGen = IntArray(2) { -1 }
+    private val capsuleSheenHeight = FloatArray(2) { Float.NaN }
+    private val capsuleSheenLeft = FloatArray(2) { Float.NaN }
+    private val capsuleSheenTop = FloatArray(2) { Float.NaN }
+
+    private val capsuleBorderShaders = arrayOfNulls<LinearGradient>(2)
+    private val capsuleBorderSpecGen = IntArray(2) { -1 }
+    private val capsuleBorderWidth = FloatArray(2) { Float.NaN }
+    private val capsuleBorderHeight = FloatArray(2) { Float.NaN }
+    private val capsuleBorderLeft = FloatArray(2) { Float.NaN }
+    private val capsuleBorderTop = FloatArray(2) { Float.NaN }
+
+    private val seekBarGradColors = IntArray(2)
+    private var seekBarShader: LinearGradient? = null
+    private var seekBarPrimaryColor: Int = 0
+    private var seekBarSecondaryColor: Int = 0
+    private var seekBarLastLeft: Float = Float.NaN
+    private var seekBarLastY: Float = Float.NaN
+    private var seekBarLastW: Float = Float.NaN
+
+    private val playlistBgShaders = arrayOfNulls<LinearGradient>(PLAYLIST_GRADIENTS.size)
+    private var playlistBgShaderW: Float = Float.NaN
+    private var playlistBgShaderH: Float = Float.NaN
+
+    private var playlistScrimShader: LinearGradient? = null
+    private var playlistScrimTop: Float = Float.NaN
+    private var playlistScrimBottom: Float = Float.NaN
+
+    private val karaokeColors = IntArray(4)
+    private val karaokeStops = FloatArray(4)
+    private val karaokeShaders = arrayOfNulls<LinearGradient>(2)
+    private val karaokeCacheLeft = FloatArray(2) { Float.NaN }
+    private val karaokeCacheWidth = FloatArray(2) { Float.NaN }
+    private val karaokeCacheP0 = FloatArray(2) { Float.NaN }
+    private val karaokeCacheP1 = FloatArray(2) { Float.NaN }
+    private val karaokeCacheSung = IntArray(2)
+    private val karaokeCacheUnsung = IntArray(2)
+
+    init {
+        refreshPrefs()
+        ensureThemeVisualSpec()
+    }
 
     private fun cameraTopSafeDp(useCached: Boolean = false): Int {
         val gap = if (useCached) cachedCameraGapDp else Prefs.dynamicIslandCameraGap(context)
@@ -475,11 +542,63 @@ class DynamicIslandView(context: Context) : View(context) {
     fun refreshPrefs() {
         backgroundAlpha = Prefs.dynamicIslandOpacity(context) * 255 / 100
         textScale = Prefs.dynamicIslandTextScale(context) / 100f
+        cachedThemeRevision = Prefs.themeRevision
         cachedPanelStyle = Prefs.panelStyle(context)
         cachedUseTheme = Prefs.dynamicIslandUseTheme(context)
         cachedCameraGapDp = Prefs.dynamicIslandCameraGap(context)
         cachedIdleHeightDp = Prefs.dynamicIslandIdleHeight(context)
         cachedNotificationPill = Prefs.islandNotificationPill(context)
+        if (cachedPanelStyle == PanelStyle.CUSTOM) {
+            val bg = Prefs.customThemeBgColor(context)
+            val accent = Prefs.customThemeAccentColor(context)
+            val light = Prefs.customThemeLight(context)
+            if (bg != cachedCustomBgColor || accent != cachedCustomAccentColor || light != cachedCustomLight) {
+                cachedCustomBgColor = bg
+                cachedCustomAccentColor = accent
+                cachedCustomLight = light
+                cachedVisualSpec = null
+            }
+        }
+    }
+
+    private fun ensureThemeVisualSpec(): ThemeVisualSpec {
+        val rev = Prefs.themeRevision
+        if (cachedThemeRevision != rev) {
+            cachedThemeRevision = rev
+            cachedPanelStyle = Prefs.panelStyle(context)
+            cachedUseTheme = Prefs.dynamicIslandUseTheme(context)
+            if (cachedPanelStyle == PanelStyle.CUSTOM) {
+                cachedCustomBgColor = Prefs.customThemeBgColor(context)
+                cachedCustomAccentColor = Prefs.customThemeAccentColor(context)
+                cachedCustomLight = Prefs.customThemeLight(context)
+            }
+            cachedVisualSpec = null
+        }
+        val style = cachedPanelStyle
+        val customChanged = style == PanelStyle.CUSTOM && (
+            cachedCustomBgColor != Prefs.cachedCustomBgColor ||
+                cachedCustomAccentColor != Prefs.cachedCustomAccentColor ||
+                cachedCustomLight != Prefs.cachedCustomLight
+            )
+        val existing = cachedVisualSpec
+        if (existing != null && cachedSpecStyle == style && !customChanged) {
+            return existing
+        }
+        val spec = style.visualSpec(context, light = false)
+        cachedVisualSpec = spec
+        cachedSpecStyle = style
+        if (style == PanelStyle.CUSTOM) {
+            cachedCustomBgColor = Prefs.cachedCustomBgColor
+            cachedCustomAccentColor = Prefs.cachedCustomAccentColor
+            cachedCustomLight = Prefs.cachedCustomLight
+        }
+        cachedSpecPrimaryArgb = spec.primary.toArgb()
+        cachedSpecSecondaryArgb = spec.secondary.toArgb()
+        cachedSpecSurfaceArgb = spec.surface.toArgb()
+        cachedSheenColors = IntArray(spec.sheenColors.size) { i -> spec.sheenColors[i].toArgb() }
+        cachedBorderColors = IntArray(spec.borderColors.size) { i -> spec.borderColors[i].toArgb() }
+        cachedSpecGeneration++
+        return spec
     }
 
     fun setScreenInteractive(interactive: Boolean) {
@@ -966,17 +1085,9 @@ class DynamicIslandView(context: Context) : View(context) {
                 else -> listener?.onNotificationOpenFloating()
             }
             IslandMode.EXPANDED_HUB -> {
-                val actions = listOf(
-                    IslandHubAction.SPOTLIGHT,
-                    IslandHubAction.FLASHLIGHT,
-                    IslandHubAction.SILENT,
-                    IslandHubAction.SCREENSHOT,
-                    IslandHubAction.CLIPBOARD,
-                    IslandHubAction.DO_NOT_DISTURB
-                )
-                for (i in actions.indices) {
+                for (i in HUB_ACTIONS.indices) {
                     if (hubTileRects[i].contains(x, y)) {
-                        listener?.onHubAction(actions[i])
+                        listener?.onHubAction(HUB_ACTIONS[i])
                         return
                     }
                 }
@@ -1004,11 +1115,11 @@ class DynamicIslandView(context: Context) : View(context) {
             return
         }
 
+        val spec = ensureThemeVisualSpec()
         val panelStyle = cachedPanelStyle
-        val spec = panelStyle.visualSpec(context, light = false)
         val useTheme = cachedUseTheme && state.mode != IslandMode.IDLE_PILL
-        val primaryArgb = spec.primary.toArgb()
-        val secondaryArgb = spec.secondary.toArgb()
+        val primaryArgb = cachedSpecPrimaryArgb
+        val secondaryArgb = cachedSpecSecondaryArgb
         val accentArgb = state.accentColor ?: primaryArgb
         val secondaryAccentArgb = state.secondaryAccentColor ?: secondaryArgb
 
@@ -1163,10 +1274,21 @@ class DynamicIslandView(context: Context) : View(context) {
         val leftZoneEnd = pillRect.centerX() - camHalfPx
         val rightZoneStart = pillRect.centerX() + camHalfPx
 
-        val (label, tint) = when (state.ringerMode) {
-            AudioManager.RINGER_MODE_SILENT -> "Silencio" to COLOR_CORAL
-            AudioManager.RINGER_MODE_VIBRATE -> "Vibrar" to COLOR_AMBER
-            else -> "Sonido" to COLOR_GREEN
+        val label: String
+        val tint: Int
+        when (state.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> {
+                label = "Silencio"
+                tint = COLOR_CORAL
+            }
+            AudioManager.RINGER_MODE_VIBRATE -> {
+                label = "Vibrar"
+                tint = COLOR_AMBER
+            }
+            else -> {
+                label = "Sonido"
+                tint = COLOR_GREEN
+            }
         }
 
         val iconCx = ((pillRect.left + dp(8f) + leftZoneEnd) / 2f).coerceAtLeast(pillRect.left + dp(17f))
@@ -1294,21 +1416,21 @@ class DynamicIslandView(context: Context) : View(context) {
 
         val chipW = dp(46f)
         val chipH = dp(22f)
-        val chipRect = RectF(
+        tempRect.set(
             pillRect.right - dp(12f) - chipW,
             cy - chipH / 2f,
             pillRect.right - dp(12f),
             cy + chipH / 2f
         )
         chipPaint.color = withAlpha(accentArgb, 78)
-        canvas.drawRoundRect(chipRect, chipH / 2f, chipH / 2f, chipPaint)
+        canvas.drawRoundRect(tempRect, chipH / 2f, chipH / 2f, chipPaint)
         badgePaint.textSize = dp(10.5f)
         badgePaint.color = Color.WHITE
         val chipBaseline = cy - (badgePaint.descent() + badgePaint.ascent()) / 2f
-        canvas.drawText(state.badge.ifBlank { "Abrir" }, chipRect.centerX(), chipBaseline, badgePaint)
+        canvas.drawText(state.badge.ifBlank { "Abrir" }, tempRect.centerX(), chipBaseline, badgePaint)
 
         val textLeft = iconCx + dp(16f)
-        val textMaxW = (chipRect.left - dp(8f) - textLeft).coerceAtLeast(dp(30f))
+        val textMaxW = (tempRect.left - dp(8f) - textLeft).coerceAtLeast(dp(30f))
         titlePaint.textSize = dp(12f) * textScale
         titlePaint.color = Color.WHITE
         val label = TextUtils.ellipsize(state.title, titlePaint, textMaxW, TextUtils.TruncateAt.END).toString()
@@ -1391,7 +1513,8 @@ class DynamicIslandView(context: Context) : View(context) {
 
         val bmp = state.icon
         if (bmp != null) {
-            drawRoundedBitmap(canvas, bmp, RectF(artLeft, artTop, artLeft + artSize, artTop + artSize), dp(12f))
+            iconRect.set(artLeft, artTop, artLeft + artSize, artTop + artSize)
+            drawRoundedBitmap(canvas, bmp, iconRect, dp(12f))
         } else {
             chipPaint.color = withAlpha(primaryArgb, 54)
             canvas.drawRoundRect(artLeft, artTop, artLeft + artSize, artTop + artSize, dp(12f), dp(12f), chipPaint)
@@ -1470,12 +1593,7 @@ class DynamicIslandView(context: Context) : View(context) {
 
         val progSpan = (barRight - barLeft).coerceAtLeast(1f)
         val progW = (progSpan * activeFraction).coerceAtLeast(dp(4f))
-        chipPaint.shader = LinearGradient(
-            barLeft, barY, barLeft + progW, barY,
-            intArrayOf(primaryArgb, secondaryArgb),
-            null,
-            Shader.TileMode.CLAMP
-        )
+        chipPaint.shader = obtainSeekBarShader(barLeft, barY, progW, primaryArgb, secondaryArgb)
         canvas.drawRoundRect(barLeft, barY - barH / 2f, barLeft + progW, barY + barH / 2f, barH / 2f, barH / 2f, chipPaint)
         chipPaint.shader = null
 
@@ -1662,24 +1780,15 @@ class DynamicIslandView(context: Context) : View(context) {
         if (bmp != null) {
             canvas.drawBitmap(bmp, null, rect, bitmapPaint)
         } else {
-            val pair = PLAYLIST_GRADIENTS[abs(card.id.hashCode()) % PLAYLIST_GRADIENTS.size]
-            chipPaint.shader = LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
-                pair.first, pair.second,
-                Shader.TileMode.CLAMP
-            )
+            val idx = abs(card.id.hashCode()) % PLAYLIST_GRADIENTS.size
+            chipPaint.shader = obtainPlaylistBgShader(idx, rect)
             canvas.drawRect(rect, chipPaint)
             chipPaint.shader = null
             drawMusicNoteGlyph(canvas, rect.centerX(), rect.centerY() - dp(5f), dp(9f), withAlpha(Color.WHITE, 215))
         }
 
         // Scrim oscuro inferior para legibilidad nítida del título estilo widget de Spotify
-        chipPaint.shader = LinearGradient(
-            rect.left, rect.top + rect.height() * 0.36f, rect.left, rect.bottom,
-            intArrayOf(Color.TRANSPARENT, Color.argb(145, 0, 0, 0), Color.argb(225, 0, 0, 0)),
-            floatArrayOf(0f, 0.55f, 1f),
-            Shader.TileMode.CLAMP
-        )
+        chipPaint.shader = obtainPlaylistScrimShader(rect.top + rect.height() * 0.36f, rect.bottom)
         canvas.drawRect(rect, chipPaint)
         chipPaint.shader = null
 
@@ -1720,9 +1829,14 @@ class DynamicIslandView(context: Context) : View(context) {
         val lineSize = dp(13.2f) * textScale
         val t = lyricTransitionProgress.coerceIn(0f, 1f)
 
-        val key = listOf(state.lyricsPrimary, textWidth, lineSize)
-        if (key != lyricsLayoutKey) {
-            lyricsLayoutKey = key
+        if (lyricsLayout == null ||
+            lyricsLayoutText != state.lyricsPrimary ||
+            lyricsLayoutWidth != textWidth ||
+            lyricsLayoutSize != lineSize
+        ) {
+            lyricsLayoutText = state.lyricsPrimary
+            lyricsLayoutWidth = textWidth
+            lyricsLayoutSize = lineSize
             lyricPrimaryPaint.textSize = lineSize
             lyricPrimaryPaint.shader = null
             lyricPrimaryPaint.color = Color.WHITE
@@ -1743,9 +1857,14 @@ class DynamicIslandView(context: Context) : View(context) {
 
         // 1. Línea saliente animada hacia arriba y desvaneciéndose
         if (t < 1f && prevLyricsPrimary.isNotBlank()) {
-            val prevKey = listOf(prevLyricsPrimary, textWidth, lineSize)
-            if (prevKey != prevLyricsLayoutKey) {
-                prevLyricsLayoutKey = prevKey
+            if (prevLyricsLayout == null ||
+                prevLyricsLayoutText != prevLyricsPrimary ||
+                prevLyricsLayoutWidth != textWidth ||
+                prevLyricsLayoutSize != lineSize
+            ) {
+                prevLyricsLayoutText = prevLyricsPrimary
+                prevLyricsLayoutWidth = textWidth
+                prevLyricsLayoutSize = lineSize
                 lyricOutgoingPaint.textSize = lineSize
                 prevLyricsLayout = StaticLayout.Builder.obtain(
                     prevLyricsPrimary, 0, prevLyricsPrimary.length, lyricOutgoingPaint, textWidth
@@ -1814,11 +1933,14 @@ class DynamicIslandView(context: Context) : View(context) {
                     val feather = 0.08f
                     val p0 = (lineProgress - feather * 0.5f).coerceIn(0f, 1f)
                     val p1 = (lineProgress + feather * 0.5f).coerceIn(0f, 1f)
-                    lyricPrimaryPaint.shader = LinearGradient(
-                        lineLeft, 0f, lineLeft + lineW, 0f,
-                        intArrayOf(sungColor, sungColor, unsungColor, unsungColor),
-                        floatArrayOf(0f, p0, p1, 1f),
-                        Shader.TileMode.CLAMP
+                    lyricPrimaryPaint.shader = obtainKaraokeShader(
+                        lineIdx = lineIdx,
+                        lineLeft = lineLeft,
+                        lineW = lineW,
+                        p0 = p0,
+                        p1 = p1,
+                        sungColor = sungColor,
+                        unsungColor = unsungColor
                     )
                     val lineBaseline = layout.getLineBaseline(lineIdx).toFloat()
                     canvas.drawText(layout.text, start, end, lineLeft, lineBaseline, lyricPrimaryPaint)
@@ -1912,9 +2034,14 @@ class DynamicIslandView(context: Context) : View(context) {
         val bodyWidth = (pillRect.width() - padH * 2f).toInt().coerceAtLeast(1)
         val bodySize = dp(12.5f) * textScale
         val previewText = state.preview.ifBlank { "Toca abajo para abrir en ventana flotante" }
-        val layoutKey = listOf(previewText, bodyWidth, bodySize)
-        if (layoutKey != notifPreviewLayoutKey) {
-            notifPreviewLayoutKey = layoutKey
+        if (notifPreviewLayout == null ||
+            notifPreviewLayoutText != previewText ||
+            notifPreviewLayoutWidth != bodyWidth ||
+            notifPreviewLayoutSize != bodySize
+        ) {
+            notifPreviewLayoutText = previewText
+            notifPreviewLayoutWidth = bodyWidth
+            notifPreviewLayoutSize = bodySize
             notifPreviewPaint.textSize = bodySize
             notifPreviewPaint.color = Color.argb(232, 238, 242, 248)
             notifPreviewLayout = StaticLayout.Builder.obtain(
@@ -1990,17 +2117,24 @@ class DynamicIslandView(context: Context) : View(context) {
         canvas.drawText(hintText, pillRect.centerX(), pillRect.bottom - dp(7f), badgePaint)
     }
 
+    private fun hubTileLabel(index: Int): String = when (index) {
+        0 -> "Buscar"
+        1 -> "Linterna"
+        2 -> when (state.ringerMode) {
+            AudioManager.RINGER_MODE_SILENT -> "Silencio"
+            AudioManager.RINGER_MODE_VIBRATE -> "Vibrar"
+            else -> "Sonido"
+        }
+        3 -> "Captura"
+        4 -> "Clips"
+        else -> "No mol."
+    }
+
     private fun drawExpandedHub(canvas: Canvas, primaryArgb: Int, secondaryArgb: Int, topSafePx: Float) {
         val padH = dp(14f)
         val topRowTop = topSafePx + dp(6f)
         val tileSize = dp(46f).coerceAtMost((pillRect.width() - padH * 2f) / hubTileRects.size)
         val gap = ((pillRect.width() - padH * 2f) - tileSize * hubTileRects.size) / (hubTileRects.size - 1)
-        val soundLabel = when (state.ringerMode) {
-            AudioManager.RINGER_MODE_SILENT -> "Silencio"
-            AudioManager.RINGER_MODE_VIBRATE -> "Vibrar"
-            else -> "Sonido"
-        }
-        val labels = listOf("Buscar", "Linterna", soundLabel, "Captura", "Clips", "No mol.")
 
         for (i in hubTileRects.indices) {
             val left = pillRect.left + padH + i * (tileSize + gap)
@@ -2047,19 +2181,19 @@ class DynamicIslandView(context: Context) : View(context) {
 
             badgePaint.textSize = dp(9.6f)
             badgePaint.color = if (isActive) Color.WHITE else Color.argb(185, 215, 222, 236)
-            val label = TextUtils.ellipsize(labels[i], badgePaint, tileSize + gap - dp(2f), TextUtils.TruncateAt.END)
+            val label = TextUtils.ellipsize(hubTileLabel(i), badgePaint, tileSize + gap - dp(2f), TextUtils.TruncateAt.END)
             canvas.drawText(label.toString(), cx, topRowTop + tileSize + dp(10f), badgePaint)
         }
 
         // Fila inferior: Cronómetro integrado rápido
         val rowH = dp(33f)
         val rowTop = pillRect.bottom - dp(13f) - rowH
-        val rowRect = RectF(pillRect.left + padH, rowTop, pillRect.right - padH, rowTop + rowH)
+        tempRect.set(pillRect.left + padH, rowTop, pillRect.right - padH, rowTop + rowH)
         chipPaint.color = Color.argb(20, 255, 255, 255)
-        canvas.drawRoundRect(rowRect, rowH / 2f, rowH / 2f, chipPaint)
+        canvas.drawRoundRect(tempRect, rowH / 2f, rowH / 2f, chipPaint)
 
-        val clockCx = rowRect.left + dp(18f)
-        val rowCy = rowRect.centerY()
+        val clockCx = tempRect.left + dp(18f)
+        val rowCy = tempRect.centerY()
         drawClockGlyph(canvas, clockCx, rowCy, dp(7.5f), if (state.stopwatchRunning) COLOR_AMBER else Color.WHITE)
 
         titlePaint.textSize = dp(12.8f) * textScale
@@ -2070,7 +2204,7 @@ class DynamicIslandView(context: Context) : View(context) {
 
         val btnW = dp(62f)
         val btnH = dp(24f)
-        hubStopwatchResetRect.set(rowRect.right - dp(6f) - dp(52f), rowCy - btnH / 2f, rowRect.right - dp(6f), rowCy + btnH / 2f)
+        hubStopwatchResetRect.set(tempRect.right - dp(6f) - dp(52f), rowCy - btnH / 2f, tempRect.right - dp(6f), rowCy + btnH / 2f)
         hubStopwatchToggleRect.set(hubStopwatchResetRect.left - dp(6f) - btnW, rowCy - btnH / 2f, hubStopwatchResetRect.left - dp(6f), rowCy + btnH / 2f)
 
         chipPaint.color = if (state.stopwatchRunning) withAlpha(COLOR_AMBER, 85) else withAlpha(primaryArgb, 82)
@@ -2147,13 +2281,12 @@ class DynamicIslandView(context: Context) : View(context) {
         iconPaint.strokeWidth = dp(1.6f)
         val b = r * 0.85f
         val arm = r * 0.44f
-        val path = Path().apply {
-            moveTo(cx - b, cy - b + arm); lineTo(cx - b, cy - b); lineTo(cx - b + arm, cy - b)
-            moveTo(cx + b - arm, cy - b); lineTo(cx + b, cy - b); lineTo(cx + b, cy - b + arm)
-            moveTo(cx + b, cy + b - arm); lineTo(cx + b, cy + b); lineTo(cx + b - arm, cy + b)
-            moveTo(cx - b + arm, cy + b); lineTo(cx - b, cy + b); lineTo(cx - b, cy + b - arm)
-        }
-        canvas.drawPath(path, iconPaint)
+        glyphPath.reset()
+        glyphPath.moveTo(cx - b, cy - b + arm); glyphPath.lineTo(cx - b, cy - b); glyphPath.lineTo(cx - b + arm, cy - b)
+        glyphPath.moveTo(cx + b - arm, cy - b); glyphPath.lineTo(cx + b, cy - b); glyphPath.lineTo(cx + b, cy - b + arm)
+        glyphPath.moveTo(cx + b, cy + b - arm); glyphPath.lineTo(cx + b, cy + b); glyphPath.lineTo(cx + b - arm, cy + b)
+        glyphPath.moveTo(cx - b + arm, cy + b); glyphPath.lineTo(cx - b, cy + b); glyphPath.lineTo(cx - b, cy + b - arm)
+        canvas.drawPath(glyphPath, iconPaint)
     }
 
     private fun drawSearchGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
@@ -2166,30 +2299,29 @@ class DynamicIslandView(context: Context) : View(context) {
     private fun drawFlashlightGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
         iconPaint.color = color
         iconPaint.strokeWidth = dp(1.7f)
-        val path = Path().apply {
-            moveTo(cx - r * 0.52f, cy - r * 0.78f)
-            lineTo(cx + r * 0.52f, cy - r * 0.78f)
-            lineTo(cx + r * 0.28f, cy - r * 0.18f)
-            lineTo(cx + r * 0.28f, cy + r * 0.82f)
-            lineTo(cx - r * 0.28f, cy + r * 0.82f)
-            lineTo(cx - r * 0.28f, cy - r * 0.18f)
-            close()
-        }
-        canvas.drawPath(path, iconPaint)
-        canvas.drawCircle(cx, cy + r * 0.22f, dp(1.2f), fillGlyphPaint.apply { this.color = color })
+        glyphPath.reset()
+        glyphPath.moveTo(cx - r * 0.52f, cy - r * 0.78f)
+        glyphPath.lineTo(cx + r * 0.52f, cy - r * 0.78f)
+        glyphPath.lineTo(cx + r * 0.28f, cy - r * 0.18f)
+        glyphPath.lineTo(cx + r * 0.28f, cy + r * 0.82f)
+        glyphPath.lineTo(cx - r * 0.28f, cy + r * 0.82f)
+        glyphPath.lineTo(cx - r * 0.28f, cy - r * 0.18f)
+        glyphPath.close()
+        canvas.drawPath(glyphPath, iconPaint)
+        fillGlyphPaint.color = color
+        canvas.drawCircle(cx, cy + r * 0.22f, dp(1.2f), fillGlyphPaint)
     }
 
     private fun drawBellOffGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
         iconPaint.color = color
         iconPaint.strokeWidth = dp(1.6f)
-        val path = Path().apply {
-            moveTo(cx - r * 0.65f, cy + r * 0.45f)
-            lineTo(cx - r * 0.5f, cy - r * 0.22f)
-            quadTo(cx, cy - r * 0.95f, cx + r * 0.5f, cy - r * 0.22f)
-            lineTo(cx + r * 0.65f, cy + r * 0.45f)
-            close()
-        }
-        canvas.drawPath(path, iconPaint)
+        glyphPath.reset()
+        glyphPath.moveTo(cx - r * 0.65f, cy + r * 0.45f)
+        glyphPath.lineTo(cx - r * 0.5f, cy - r * 0.22f)
+        glyphPath.quadTo(cx, cy - r * 0.95f, cx + r * 0.5f, cy - r * 0.22f)
+        glyphPath.lineTo(cx + r * 0.65f, cy + r * 0.45f)
+        glyphPath.close()
+        canvas.drawPath(glyphPath, iconPaint)
         canvas.drawLine(cx - r * 0.75f, cy - r * 0.65f, cx + r * 0.75f, cy + r * 0.72f, iconPaint)
     }
 
@@ -2204,15 +2336,15 @@ class DynamicIslandView(context: Context) : View(context) {
     private fun drawSoundOnGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
         iconPaint.color = color
         iconPaint.strokeWidth = dp(1.6f)
-        val path = Path().apply {
-            moveTo(cx - r * 0.65f, cy + r * 0.45f)
-            lineTo(cx - r * 0.5f, cy - r * 0.22f)
-            quadTo(cx, cy - r * 0.95f, cx + r * 0.5f, cy - r * 0.22f)
-            lineTo(cx + r * 0.65f, cy + r * 0.45f)
-            close()
-        }
-        canvas.drawPath(path, iconPaint)
-        canvas.drawCircle(cx, cy + r * 0.72f, dp(1.3f), fillGlyphPaint.apply { this.color = color })
+        glyphPath.reset()
+        glyphPath.moveTo(cx - r * 0.65f, cy + r * 0.45f)
+        glyphPath.lineTo(cx - r * 0.5f, cy - r * 0.22f)
+        glyphPath.quadTo(cx, cy - r * 0.95f, cx + r * 0.5f, cy - r * 0.22f)
+        glyphPath.lineTo(cx + r * 0.65f, cy + r * 0.45f)
+        glyphPath.close()
+        canvas.drawPath(glyphPath, iconPaint)
+        fillGlyphPaint.color = color
+        canvas.drawCircle(cx, cy + r * 0.72f, dp(1.3f), fillGlyphPaint)
     }
 
     private fun drawClockGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
@@ -2225,40 +2357,37 @@ class DynamicIslandView(context: Context) : View(context) {
 
     private fun drawBoltGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
         fillGlyphPaint.color = color
-        val path = Path().apply {
-            moveTo(cx + r * 0.12f, cy - r * 0.92f)
-            lineTo(cx - r * 0.62f, cy + r * 0.08f)
-            lineTo(cx - r * 0.02f, cy + r * 0.08f)
-            lineTo(cx - r * 0.18f, cy + r * 0.92f)
-            lineTo(cx + r * 0.62f, cy - r * 0.08f)
-            lineTo(cx + r * 0.04f, cy - r * 0.08f)
-            close()
-        }
-        canvas.drawPath(path, fillGlyphPaint)
+        glyphPath.reset()
+        glyphPath.moveTo(cx + r * 0.12f, cy - r * 0.92f)
+        glyphPath.lineTo(cx - r * 0.62f, cy + r * 0.08f)
+        glyphPath.lineTo(cx - r * 0.02f, cy + r * 0.08f)
+        glyphPath.lineTo(cx - r * 0.18f, cy + r * 0.92f)
+        glyphPath.lineTo(cx + r * 0.62f, cy - r * 0.08f)
+        glyphPath.lineTo(cx + r * 0.04f, cy - r * 0.08f)
+        glyphPath.close()
+        canvas.drawPath(glyphPath, fillGlyphPaint)
     }
 
     private fun drawBluetoothGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
         iconPaint.color = color
         iconPaint.strokeWidth = dp(1.7f)
-        val path = Path().apply {
-            moveTo(cx - r * 0.45f, cy - r * 0.42f)
-            lineTo(cx + r * 0.45f, cy + r * 0.42f)
-            lineTo(cx, cy + r * 0.88f)
-            lineTo(cx, cy - r * 0.88f)
-            lineTo(cx + r * 0.45f, cy - r * 0.42f)
-            lineTo(cx - r * 0.45f, cy + r * 0.42f)
-        }
-        canvas.drawPath(path, iconPaint)
+        glyphPath.reset()
+        glyphPath.moveTo(cx - r * 0.45f, cy - r * 0.42f)
+        glyphPath.lineTo(cx + r * 0.45f, cy + r * 0.42f)
+        glyphPath.lineTo(cx, cy + r * 0.88f)
+        glyphPath.lineTo(cx, cy - r * 0.88f)
+        glyphPath.lineTo(cx + r * 0.45f, cy - r * 0.42f)
+        glyphPath.lineTo(cx - r * 0.45f, cy + r * 0.42f)
+        canvas.drawPath(glyphPath, iconPaint)
     }
 
     private fun drawPhoneGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
         iconPaint.color = color
         iconPaint.strokeWidth = dp(1.8f)
-        val path = Path().apply {
-            moveTo(cx - r * 0.55f, cy - r * 0.68f)
-            quadTo(cx - r * 0.72f, cy + r * 0.15f, cx + r * 0.58f, cy + r * 0.68f)
-        }
-        canvas.drawPath(path, iconPaint)
+        glyphPath.reset()
+        glyphPath.moveTo(cx - r * 0.55f, cy - r * 0.68f)
+        glyphPath.quadTo(cx - r * 0.72f, cy + r * 0.15f, cx + r * 0.58f, cy + r * 0.68f)
+        canvas.drawPath(glyphPath, iconPaint)
         fillGlyphPaint.color = color
         canvas.drawCircle(cx - r * 0.52f, cy - r * 0.58f, dp(1.7f), fillGlyphPaint)
         canvas.drawCircle(cx + r * 0.52f, cy + r * 0.58f, dp(1.7f), fillGlyphPaint)
@@ -2275,13 +2404,12 @@ class DynamicIslandView(context: Context) : View(context) {
 
     private fun drawPlayGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
         fillGlyphPaint.color = color
-        val path = Path().apply {
-            moveTo(cx - r * 0.46f, cy - r * 0.76f)
-            lineTo(cx + r * 0.76f, cy)
-            lineTo(cx - r * 0.46f, cy + r * 0.76f)
-            close()
-        }
-        canvas.drawPath(path, fillGlyphPaint)
+        glyphPath.reset()
+        glyphPath.moveTo(cx - r * 0.46f, cy - r * 0.76f)
+        glyphPath.lineTo(cx + r * 0.76f, cy)
+        glyphPath.lineTo(cx - r * 0.46f, cy + r * 0.76f)
+        glyphPath.close()
+        canvas.drawPath(glyphPath, fillGlyphPaint)
     }
 
     private fun drawPauseGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
@@ -2294,13 +2422,12 @@ class DynamicIslandView(context: Context) : View(context) {
     private fun drawSkipGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, next: Boolean) {
         fillGlyphPaint.color = Color.WHITE
         val dir = if (next) 1f else -1f
-        val path = Path().apply {
-            moveTo(cx - dir * r * 0.65f, cy - r * 0.65f)
-            lineTo(cx + dir * r * 0.32f, cy)
-            lineTo(cx - dir * r * 0.65f, cy + r * 0.65f)
-            close()
-        }
-        canvas.drawPath(path, fillGlyphPaint)
+        glyphPath.reset()
+        glyphPath.moveTo(cx - dir * r * 0.65f, cy - r * 0.65f)
+        glyphPath.lineTo(cx + dir * r * 0.32f, cy)
+        glyphPath.lineTo(cx - dir * r * 0.65f, cy + r * 0.65f)
+        glyphPath.close()
+        canvas.drawPath(glyphPath, fillGlyphPaint)
         val barX = cx + dir * r * 0.42f
         val barW = r * 0.24f
         canvas.drawRoundRect(
@@ -2314,6 +2441,187 @@ class DynamicIslandView(context: Context) : View(context) {
         )
     }
 
+    private fun obtainCapsuleSheenShader(
+        slot: Int,
+        left: Float,
+        top: Float,
+        sheenBottom: Float,
+        colors: IntArray
+    ): LinearGradient {
+        val gen = cachedSpecGeneration
+        val h = (sheenBottom - top).takeIf { it > 0.5f } ?: 1f
+        var shader = capsuleSheenShaders[slot]
+        if (shader == null ||
+            capsuleSheenSpecGen[slot] != gen ||
+            capsuleSheenHeight[slot] != h
+        ) {
+            shader = LinearGradient(0f, 0f, 0f, h, colors, null, Shader.TileMode.CLAMP)
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            capsuleSheenShaders[slot] = shader
+            capsuleSheenSpecGen[slot] = gen
+            capsuleSheenHeight[slot] = h
+            capsuleSheenLeft[slot] = left
+            capsuleSheenTop[slot] = top
+        } else if (capsuleSheenLeft[slot] != left || capsuleSheenTop[slot] != top) {
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            capsuleSheenLeft[slot] = left
+            capsuleSheenTop[slot] = top
+        }
+        return shader
+    }
+
+    private fun obtainCapsuleBorderShader(
+        slot: Int,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        colors: IntArray
+    ): LinearGradient {
+        val gen = cachedSpecGeneration
+        val w = (right - left).takeIf { it > 0.5f } ?: 1f
+        val h = (bottom - top).takeIf { it > 0.5f } ?: 1f
+        var shader = capsuleBorderShaders[slot]
+        if (shader == null ||
+            capsuleBorderSpecGen[slot] != gen ||
+            capsuleBorderWidth[slot] != w ||
+            capsuleBorderHeight[slot] != h
+        ) {
+            shader = LinearGradient(0f, 0f, w, h, colors, null, Shader.TileMode.CLAMP)
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            capsuleBorderShaders[slot] = shader
+            capsuleBorderSpecGen[slot] = gen
+            capsuleBorderWidth[slot] = w
+            capsuleBorderHeight[slot] = h
+            capsuleBorderLeft[slot] = left
+            capsuleBorderTop[slot] = top
+        } else if (capsuleBorderLeft[slot] != left || capsuleBorderTop[slot] != top) {
+            shaderMatrix.setTranslate(left, top)
+            shader.setLocalMatrix(shaderMatrix)
+            capsuleBorderLeft[slot] = left
+            capsuleBorderTop[slot] = top
+        }
+        return shader
+    }
+
+    private fun obtainSeekBarShader(
+        barLeft: Float,
+        barY: Float,
+        progW: Float,
+        primaryArgb: Int,
+        secondaryArgb: Int
+    ): LinearGradient {
+        var shader = seekBarShader
+        if (shader == null || seekBarPrimaryColor != primaryArgb || seekBarSecondaryColor != secondaryArgb) {
+            seekBarGradColors[0] = primaryArgb
+            seekBarGradColors[1] = secondaryArgb
+            shader = LinearGradient(0f, 0f, 1f, 0f, seekBarGradColors, null, Shader.TileMode.CLAMP)
+            seekBarShader = shader
+            seekBarPrimaryColor = primaryArgb
+            seekBarSecondaryColor = secondaryArgb
+            seekBarLastLeft = Float.NaN
+            seekBarLastY = Float.NaN
+            seekBarLastW = Float.NaN
+        }
+        val spanW = progW.coerceAtLeast(1f)
+        if (seekBarLastLeft != barLeft || seekBarLastY != barY || seekBarLastW != spanW) {
+            shaderMatrix.setScale(spanW, 1f)
+            shaderMatrix.postTranslate(barLeft, barY)
+            shader.setLocalMatrix(shaderMatrix)
+            seekBarLastLeft = barLeft
+            seekBarLastY = barY
+            seekBarLastW = spanW
+        }
+        return shader
+    }
+
+    private fun obtainPlaylistBgShader(index: Int, rect: RectF): LinearGradient {
+        val w = rect.width().coerceAtLeast(1f)
+        val h = rect.height().coerceAtLeast(1f)
+        if (playlistBgShaderW != w || playlistBgShaderH != h) {
+            playlistBgShaders.fill(null)
+            playlistBgShaderW = w
+            playlistBgShaderH = h
+        }
+        var shader = playlistBgShaders[index]
+        if (shader == null) {
+            val pair = PLAYLIST_GRADIENTS[index]
+            shader = LinearGradient(0f, 0f, w, h, pair.first, pair.second, Shader.TileMode.CLAMP)
+            playlistBgShaders[index] = shader
+        }
+        shaderMatrix.setTranslate(rect.left, rect.top)
+        shader.setLocalMatrix(shaderMatrix)
+        return shader
+    }
+
+    private fun obtainPlaylistScrimShader(scrimTop: Float, scrimBottom: Float): LinearGradient {
+        val safeBottom = if (scrimBottom > scrimTop) scrimBottom else scrimTop + 1f
+        var shader = playlistScrimShader
+        if (shader == null || playlistScrimTop != scrimTop || playlistScrimBottom != safeBottom) {
+            shader = LinearGradient(
+                0f, scrimTop, 0f, safeBottom,
+                PLAYLIST_SCRIM_COLORS,
+                PLAYLIST_SCRIM_STOPS,
+                Shader.TileMode.CLAMP
+            )
+            playlistScrimShader = shader
+            playlistScrimTop = scrimTop
+            playlistScrimBottom = safeBottom
+        }
+        return shader
+    }
+
+    private fun obtainKaraokeShader(
+        lineIdx: Int,
+        lineLeft: Float,
+        lineW: Float,
+        p0: Float,
+        p1: Float,
+        sungColor: Int,
+        unsungColor: Int
+    ): LinearGradient {
+        if (lineIdx in karaokeShaders.indices) {
+            val existing = karaokeShaders[lineIdx]
+            if (existing != null &&
+                karaokeCacheLeft[lineIdx] == lineLeft &&
+                karaokeCacheWidth[lineIdx] == lineW &&
+                karaokeCacheP0[lineIdx] == p0 &&
+                karaokeCacheP1[lineIdx] == p1 &&
+                karaokeCacheSung[lineIdx] == sungColor &&
+                karaokeCacheUnsung[lineIdx] == unsungColor
+            ) {
+                return existing
+            }
+        }
+        karaokeColors[0] = sungColor
+        karaokeColors[1] = sungColor
+        karaokeColors[2] = unsungColor
+        karaokeColors[3] = unsungColor
+        karaokeStops[0] = 0f
+        karaokeStops[1] = p0
+        karaokeStops[2] = p1
+        karaokeStops[3] = 1f
+        val shader = LinearGradient(
+            lineLeft, 0f, lineLeft + lineW, 0f,
+            karaokeColors,
+            karaokeStops,
+            Shader.TileMode.CLAMP
+        )
+        if (lineIdx in karaokeShaders.indices) {
+            karaokeShaders[lineIdx] = shader
+            karaokeCacheLeft[lineIdx] = lineLeft
+            karaokeCacheWidth[lineIdx] = lineW
+            karaokeCacheP0[lineIdx] = p0
+            karaokeCacheP1[lineIdx] = p1
+            karaokeCacheSung[lineIdx] = sungColor
+            karaokeCacheUnsung[lineIdx] = unsungColor
+        }
+        return shader
+    }
+
     private fun drawThemedCapsule(
         canvas: Canvas,
         rect: RectF,
@@ -2322,7 +2630,7 @@ class DynamicIslandView(context: Context) : View(context) {
         spec: ThemeVisualSpec,
         style: PanelStyle
     ) {
-        val surfaceArgb = spec.surface.toArgb()
+        val surfaceArgb = cachedSpecSurfaceArgb
         val fillFactor = if (style == PanelStyle.LIQUID_GLASS) 0.72f else spec.panelAlpha.coerceIn(0.84f, 0.98f)
         val fillAlpha = (backgroundAlpha * fillFactor).toInt().coerceIn(120, 255)
         bgPaint.color = withAlpha(surfaceArgb, fillAlpha)
@@ -2332,8 +2640,10 @@ class DynamicIslandView(context: Context) : View(context) {
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
         }
 
+        val slot = if (isOval) 1 else 0
+
         // Brillo líquido superior recortado a la cápsula
-        val sheenInts = spec.sheenColors.map { it.toArgb() }.toIntArray()
+        val sheenInts = cachedSheenColors
         if (sheenInts.size >= 2) {
             clipPath.reset()
             if (isOval) {
@@ -2344,28 +2654,18 @@ class DynamicIslandView(context: Context) : View(context) {
             canvas.save()
             canvas.clipPath(clipPath)
             val sheenBottom = rect.top + rect.height() * if (style == PanelStyle.LIQUID_GLASS) 0.62f else 0.48f
-            sheenPaint.shader = LinearGradient(
-                rect.left, rect.top, rect.left, sheenBottom,
-                sheenInts,
-                null,
-                Shader.TileMode.CLAMP
-            )
+            sheenPaint.shader = obtainCapsuleSheenShader(slot, rect.left, rect.top, sheenBottom, sheenInts)
             canvas.drawRect(rect.left, rect.top, rect.right, sheenBottom, sheenPaint)
             sheenPaint.shader = null
             canvas.restore()
         }
 
         // Borde especular degradado del tema
-        val borderInts = spec.borderColors.map { it.toArgb() }.toIntArray()
+        val borderInts = cachedBorderColors
         if (borderInts.size >= 2) {
             val strokePx = dp(if (style == PanelStyle.LIQUID_GLASS) 1.35f else spec.borderWidthDp.coerceIn(0.9f, 1.5f))
             borderPaint.strokeWidth = strokePx
-            borderPaint.shader = LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
-                borderInts,
-                null,
-                Shader.TileMode.CLAMP
-            )
+            borderPaint.shader = obtainCapsuleBorderShader(slot, rect.left, rect.top, rect.right, rect.bottom, borderInts)
             val inset = strokePx * 0.5f
             borderInsetRect.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
             if (isOval) {
@@ -2437,6 +2737,22 @@ class DynamicIslandView(context: Context) : View(context) {
         private const val COLOR_BLUE = 0xFF38BDF8.toInt()
         private const val COLOR_AMBER = 0xFFFBBF24.toInt()
         private const val COLOR_CORAL = 0xFFFB7185.toInt()
+
+        private val HUB_ACTIONS = arrayOf(
+            IslandHubAction.SPOTLIGHT,
+            IslandHubAction.FLASHLIGHT,
+            IslandHubAction.SILENT,
+            IslandHubAction.SCREENSHOT,
+            IslandHubAction.CLIPBOARD,
+            IslandHubAction.DO_NOT_DISTURB
+        )
+
+        private val PLAYLIST_SCRIM_COLORS = intArrayOf(
+            Color.TRANSPARENT,
+            Color.argb(145, 0, 0, 0),
+            Color.argb(225, 0, 0, 0)
+        )
+        private val PLAYLIST_SCRIM_STOPS = floatArrayOf(0f, 0.55f, 1f)
 
         private val PLAYLIST_GRADIENTS = listOf(
             0xFF1DB954.toInt() to 0xFF0E4D2A.toInt(),
