@@ -1,5 +1,6 @@
 package com.stree.nexo.media
 
+import android.app.KeyguardManager
 import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Context
@@ -421,42 +422,63 @@ class MediaControlService : NotificationListenerService() {
         if (isOngoing || ignoredCategory || pkg == "android" || pkg == "com.android.systemui") return
 
         // Evitar re-disparar la misma notificación repetida sin cambios de texto
+        val locked = isDeviceLocked()
         val notifKey = sbn.key.orEmpty()
-        val signature = "$notifKey|$resolvedTitle|$resolvedText"
+        val signature = if (locked) {
+            "$notifKey|${resolvedTitle.hashCode()}|${resolvedText.hashCode()}"
+        } else {
+            "$notifKey|$resolvedTitle|$resolvedText"
+        }
         val nowMs = System.currentTimeMillis()
         if (signature == lastNotifSignature && (nowMs - lastNotifTimestampMs) < 15_000L) return
         lastNotifSignature = signature
         lastNotifTimestampMs = nowMs
 
-        // Acciones directas ejecutables (ej. Marcar como leído, Archivar, Silenciar)
-        val quickActions = notif.actions
-            ?.mapNotNull { action ->
-                val actionIntent = action.actionIntent ?: return@mapNotNull null
-                val label = action.title?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                if (!action.remoteInputs.isNullOrEmpty()) return@mapNotNull null
-                com.stree.nexo.data.NotificationQuickAction(
-                    title = label.take(18),
-                    intent = actionIntent
-                )
-            }
-            ?.take(2)
-            .orEmpty()
-
         val accent = notif.color.takeIf { it != 0 }
-        val pulse = com.stree.nexo.data.ClipboardHistoryStore.recordNotification(
-            context = applicationContext,
-            key = notifKey,
-            packageName = pkg,
-            title = resolvedTitle,
-            textPreview = resolvedText,
-            accentColor = accent,
-            contentIntent = notif.contentIntent,
-            actions = quickActions,
-            silent = silent
-        )
-        com.stree.nexo.data.ClipboardHistoryStore.rememberIslandNotification(applicationContext, pulse)
+        val pulse = if (locked) {
+            com.stree.nexo.data.ClipboardHistoryStore.clearLatestNotification()
+            com.stree.nexo.data.ClipboardHistoryStore.buildRedactedNotificationPulse(
+                context = applicationContext,
+                key = notifKey,
+                packageName = pkg,
+                accentColor = accent,
+                silent = silent
+            )
+        } else {
+            // Acciones directas ejecutables (ej. Marcar como leído, Archivar, Silenciar)
+            val quickActions = notif.actions
+                ?.mapNotNull { action ->
+                    val actionIntent = action.actionIntent ?: return@mapNotNull null
+                    val label = action.title?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    if (!action.remoteInputs.isNullOrEmpty()) return@mapNotNull null
+                    com.stree.nexo.data.NotificationQuickAction(
+                        title = label.take(18),
+                        intent = actionIntent
+                    )
+                }
+                ?.take(2)
+                .orEmpty()
+            com.stree.nexo.data.ClipboardHistoryStore.recordNotification(
+                context = applicationContext,
+                key = notifKey,
+                packageName = pkg,
+                title = resolvedTitle,
+                textPreview = resolvedText,
+                accentColor = accent,
+                contentIntent = notif.contentIntent,
+                actions = quickActions,
+                silent = silent
+            ).also { recorded ->
+                com.stree.nexo.data.ClipboardHistoryStore.rememberIslandNotification(applicationContext, recorded)
+            }
+        }
         com.stree.nexo.panel.EdgePanelService.notifyNotificationPulse(applicationContext, pulse)
     }
+
+    private fun isDeviceLocked(): Boolean = runCatching {
+        val km = getSystemService(KeyguardManager::class.java) ?: return false
+        km.isDeviceLocked || km.isKeyguardLocked
+    }.getOrDefault(false)
 
     /**
      * Extrae remitente/título y cuerpo completo priorizando MessagingStyle (WhatsApp,

@@ -976,7 +976,7 @@ class EdgePanelService : Service() {
                     val action = recentIslandNotification()?.actions?.getOrNull(index)
                     collapseIslandAllTemp()
                     if (action != null) {
-                        runCatching { action.intent.send() }
+                        runCatching { sendNotificationActionPendingIntent(action.intent) }
                             .onFailure { Toast.makeText(this@EdgePanelService, "No se pudo ejecutar ${action.title}", Toast.LENGTH_SHORT).show() }
                     }
                 }
@@ -1109,6 +1109,7 @@ class EdgePanelService : Service() {
                 openQuickClip("screenshot")
             }
             IslandMode.CALL -> {
+                if (isDeviceLocked()) return
                 val call = currentCall ?: return
                 ItemLauncher.launchNotificationFloating(this, call.packageName, call.contentIntent)
             }
@@ -2553,7 +2554,7 @@ class EdgePanelService : Service() {
                 actionsRow.addView(
                     makeActionChip(action.title, highlight = false) {
                         dismissNotificationPreviewAndCollapse()
-                        runCatching { action.intent.send() }
+                        runCatching { sendNotificationActionPendingIntent(action.intent) }
                     },
                     android.widget.LinearLayout.LayoutParams(
                         android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -3067,21 +3068,29 @@ class EdgePanelService : Service() {
         }
     }
 
-    /** Lanza actividades desde el overlay asegurando compatibilidad sobre otras apps en Android 14–16. */
+    private fun sendNotificationActionPendingIntent(pendingIntent: PendingIntent) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val opts = ActivityOptions.makeBasic().apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                    setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    setPendingIntentBackgroundActivityStartMode(
+                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+                    )
+                }
+            }.toBundle()
+            pendingIntent.send(null, 0, null, null, null, null, opts)
+        } else {
+            pendingIntent.send()
+        }
+    }
+
+    /** Lanza actividades desde el overlay de forma directa sin opciones de PendingIntent innecesarias. */
     private fun startOverlayActivity(rawIntent: Intent) {
         val intent = Intent(rawIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val sent = runCatching {
-                @Suppress("DEPRECATION")
-                val opts = ActivityOptions.makeBasic()
-                    .setPendingIntentBackgroundActivityStartMode(
-                        ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                    ).toBundle()
-                startActivity(intent, opts)
-                true
-            }.getOrDefault(false)
-            if (sent) return
-        }
         runCatching { startActivity(intent) }
     }
 

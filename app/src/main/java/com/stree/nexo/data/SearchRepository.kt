@@ -113,12 +113,20 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
     val isFolder = uri?.scheme == "nexo-folder"
     val isAppShortcut = uri?.scheme == "nexo-app"
     val isTelephone = uri?.scheme == "tel"
-    val isContact = uri?.scheme == "nexo-contact"
+    val isContact = uri?.scheme == "nexo-contact" && uri.isHierarchical
     val isWhatsAppContact = isContact && uri?.getQueryParameter("action") == "whatsapp"
-    val number = if (isContact) uri?.getQueryParameter("phone") else if (isTelephone) uri?.schemeSpecificPart else null
+    val number = when {
+        isContact -> uri?.getQueryParameter("phone")?.trim()?.takeIf { it.isNotBlank() }
+        isTelephone -> uri?.schemeSpecificPart?.trim()?.takeIf { it.isNotBlank() }
+        else -> null
+    }
     val intent = if (isContact) {
-        if (isWhatsAppContact) com.stree.nexo.search.WhatsAppLinks.intent(context, number.orEmpty())
-        else Intent(Intent.ACTION_CALL, Uri.fromParts("tel", number.orEmpty(), null))
+        when {
+            number == null -> null
+            isWhatsAppContact -> com.stree.nexo.search.WhatsAppLinks.intent(context, number)
+            else -> Intent(Intent.ACTION_CALL, Uri.fromParts("tel", number, null))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     } else if (isPair) {
         Intent("com.stree.nexo.OPEN_PAIR", uri)
     } else if (isFolder) {
@@ -126,6 +134,8 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
     } else if (isAppShortcut) {
         Intent("com.stree.nexo.OPEN_APP", uri)
+    } else if (isTelephone) {
+        number?.let { Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
     } else if (CustomShortcutStore.isSafeExternalUri(uri)) {
         Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     } else {
@@ -161,7 +171,7 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
             isPair -> "Pareja de apps · Pantalla dividida"
             isFolder -> "Carpeta de aplicaciones"
             isAppShortcut -> "Aplicación"
-            isTelephone -> uri?.schemeSpecificPart.orEmpty()
+            isTelephone -> number.orEmpty()
             isContact -> number.orEmpty()
             else -> target
         },

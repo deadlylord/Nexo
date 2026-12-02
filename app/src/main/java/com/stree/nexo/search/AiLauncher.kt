@@ -1,10 +1,14 @@
 package com.stree.nexo.search
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
-import com.stree.nexo.data.ClipboardHistoryStore
 import com.stree.nexo.data.Haptics
 
 object AiLauncher {
@@ -51,7 +55,7 @@ object AiLauncher {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (launchSafe(context, shareToGemini)) return true
 
-        ClipboardHistoryStore.copyToClipboard(context, prompt)
+        copySensitiveToClipboard(context, prompt)
         val appIntent = context.packageManager.getLaunchIntentForPackage(GEMINI_PACKAGE)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (appIntent != null && launchSafe(context, appIntent)) {
@@ -120,6 +124,21 @@ object AiLauncher {
 
         Toast.makeText(context, "No se encontró Gemini disponible", Toast.LENGTH_SHORT).show()
         return false
+    }
+
+    private fun copySensitiveToClipboard(context: Context, text: String) {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return
+        val clip = ClipData.newPlainText("Nexo", text).apply {
+            description.extras = (description.extras ?: PersistableBundle()).apply {
+                val sensitiveKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ClipDescription.EXTRA_IS_SENSITIVE
+                } else {
+                    "android.content.extra.IS_SENSITIVE"
+                }
+                putBoolean(sensitiveKey, true)
+            }
+        }
+        runCatching { cm.setPrimaryClip(clip) }
     }
 
     private fun launchSafe(context: Context, intent: Intent): Boolean = runCatching {

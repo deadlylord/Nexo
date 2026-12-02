@@ -1,11 +1,18 @@
 package com.stree.nexo.search
 
+import android.Manifest
 import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.os.Process
+import androidx.core.content.ContextCompat
 import com.stree.nexo.data.ItemType
 import com.stree.nexo.data.SearchItem
 import com.stree.nexo.SplitScreenActivity
@@ -124,7 +131,7 @@ object ItemLauncher {
     fun launchNotificationFloating(
         context: Context,
         packageName: String,
-        contentIntent: android.app.PendingIntent?
+        contentIntent: PendingIntent?
     ): Boolean {
         val defaultBounds = defaultFloatingBounds(context)
         if (contentIntent != null) {
@@ -147,12 +154,10 @@ object ItemLauncher {
 
         if (contentIntent != null) {
             val sentNormal = runCatching {
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    @Suppress("DEPRECATION")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     val opts = ActivityOptions.makeBasic()
-                        .setPendingIntentBackgroundActivityStartMode(
-                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                        ).toBundle()
+                        .also(::applyPendingIntentBalMode)
+                        .toBundle()
                     contentIntent.send(context, 0, null, null, null, null, opts)
                 } else {
                     contentIntent.send()
@@ -170,7 +175,7 @@ object ItemLauncher {
         rawIntent: Intent,
         customBounds: Rect? = null
     ): Boolean = runCatching {
-        val intent = Intent(rawIntent)
+        val intent = resolveSafeLaunchIntent(context, rawIntent)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         // Sin MULTIPLE_TASK el sistema reutiliza la tarea existente (en pantalla
         // completa) y se ignora el tamaño de ventana.
@@ -179,8 +184,7 @@ object ItemLauncher {
             intent,
             buildFloatingOptions(
                 context = context,
-                customBounds = customBounds,
-                allowBackgroundPendingIntent = true
+                customBounds = customBounds
             )
         )
         true
@@ -199,7 +203,7 @@ object ItemLauncher {
         context: Context,
         customBounds: Rect? = null,
         allowBackgroundPendingIntent: Boolean = false
-    ): android.os.Bundle {
+    ): Bundle {
         val bounds = customBounds ?: defaultFloatingBounds(context)
 
         val options = ActivityOptions.makeBasic()
@@ -215,21 +219,27 @@ object ItemLauncher {
             method.invoke(options, WINDOWING_MODE_FREEFORM)
         }
 
-        if (allowBackgroundPendingIntent &&
-            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-        ) {
-            runCatching {
-                @Suppress("DEPRECATION")
-                options.setPendingIntentBackgroundActivityStartMode(
-                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                )
-            }
+        if (allowBackgroundPendingIntent) {
+            runCatching { applyPendingIntentBalMode(options) }
         }
 
         val bundle = options.toBundle()
         // Respaldo: clave interna que usa el propio ActivityOptions.
         bundle.putInt(EXTRA_LAUNCH_WINDOWING_MODE, WINDOWING_MODE_FREEFORM)
         return bundle
+    }
+
+    private fun applyPendingIntentBalMode(options: ActivityOptions) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            options.setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION")
+            options.setPendingIntentBackgroundActivityStartMode(
+                ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+            )
+        }
     }
 
     private fun intentFor(context: Context, item: SearchItem): Intent? = when (item.type) {
@@ -271,11 +281,18 @@ object ItemLauncher {
 
     private fun launchIntent(context: Context, intent: Intent?): Boolean {
         if (intent == null) return false
-        val base = Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val base = resolveSafeLaunchIntent(context, intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return runCatching {
             context.startActivity(base)
             true
         }.getOrElse {
+            if (base.action == Intent.ACTION_CALL) {
+                val dialFallback = toDialIntent(base, extractValidTelUri(base))
+                return runCatching {
+                    context.startActivity(dialFallback)
+                    true
+                }.getOrDefault(false)
+            }
             // Si la app elegida (p. ej. WhatsApp) no acepta el enlace directo,
             // se reintenta sin paquete para que lo resuelva el navegador.
             if (base.`package` == null) return false
@@ -286,6 +303,34 @@ object ItemLauncher {
             }.getOrDefault(false)
         }
     }
+
+    private fun resolveSafeLaunchIntent(context: Context, rawIntent: Intent): Intent {
+        if (rawIntent.action != Intent.ACTION_CALL) return Intent(rawIntent)
+        val validTelUri = extractValidTelUri(rawIntent)
+        if (validTelUri == null || !hasCallPhonePermission(context)) {
+            return toDialIntent(rawIntent, validTelUri)
+        }
+        return Intent(rawIntent)
+    }
+
+    private fun hasCallPhonePermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun extractValidTelUri(intent: Intent): Uri? {
+        val uri = intent.data ?: return null
+        if (!uri.scheme.equals("tel", ignoreCase = true)) return null
+        val number = uri.schemeSpecificPart?.trim() ?: return null
+        if (number.isEmpty() || number.none { it.isDigit() || it == '*' || it == '#' }) return null
+        return if (uri.schemeSpecificPart == number) uri else Uri.fromParts("tel", number, null)
+    }
+
+    private fun toDialIntent(source: Intent, telUri: Uri?): Intent =
+        Intent(Intent.ACTION_DIAL, telUri).apply {
+            addFlags(source.flags or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
 
     private const val EXTRA_LAUNCH_WINDOWING_MODE = "android.activity.windowingMode"
 

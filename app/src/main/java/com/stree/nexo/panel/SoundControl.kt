@@ -1,5 +1,6 @@
 package com.stree.nexo.panel
 
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -118,21 +119,40 @@ object SoundControl {
         val untilMillis = System.currentTimeMillis() + minutes * 60_000L
         Prefs.setSilentUntilMillis(context, untilMillis)
 
-        val alarmManager = context.getSystemService(AlarmManager::class.java)
-        val pendingIntent = timerPendingIntent(context)
-        if (alarmManager != null) {
-            runCatching {
-                val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                    alarmManager.canScheduleExactAlarms()
-                if (canExact) {
-                    alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, untilMillis, pendingIntent)
-                } else {
-                    alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, untilMillis, pendingIntent)
-                }
-            }
-        }
+        scheduleAlarm(context, untilMillis)
         EdgePanelService.syncSilentTimer(context)
         return SilenceResult.SILENCED
+    }
+
+    fun reschedulePendingTimer(context: Context): Boolean {
+        if (restoreIfExpired(context)) return false
+        val untilMillis = Prefs.silentUntilMillis(context)
+        if (untilMillis <= System.currentTimeMillis()) return false
+        scheduleAlarm(context, untilMillis)
+        EdgePanelService.syncSilentTimer(context)
+        return true
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun scheduleAlarm(context: Context, untilMillis: Long) {
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+        val pendingIntent = timerPendingIntent(context)
+        val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
+        if (canExact) {
+            val scheduledExact = try {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, untilMillis, pendingIntent)
+                true
+            } catch (_: SecurityException) {
+                false
+            } catch (_: Throwable) {
+                return
+            }
+            if (scheduledExact) return
+        }
+        runCatching {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, untilMillis, pendingIntent)
+        }
     }
 
     fun cancelTimedSilence(context: Context) {

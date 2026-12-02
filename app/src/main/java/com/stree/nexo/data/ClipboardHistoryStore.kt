@@ -1,5 +1,6 @@
 package com.stree.nexo.data
 
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipDescription
@@ -83,8 +84,14 @@ object ClipboardHistoryStore {
     private val _islandNotificationHistory = MutableStateFlow<List<IslandNotificationEntry>>(emptyList())
     val islandNotificationHistory = _islandNotificationHistory.asStateFlow()
 
+    private fun isDeviceLocked(context: Context): Boolean = runCatching {
+        val km = context.getSystemService(KeyguardManager::class.java) ?: return false
+        km.isDeviceLocked || km.isKeyguardLocked
+    }.getOrDefault(false)
+
     @Synchronized
     fun rememberIslandNotification(context: Context, pulse: NotificationPulse) {
+        if (isDeviceLocked(context)) return
         if (!Prefs.islandNotificationHistoryEnabled(context) || !Prefs.acceptsIslandNotification(context, pulse)) return
         val entry = IslandNotificationEntry(pulse.key, pulse.appName, pulse.title, pulse.textPreview, pulse.timestamp)
         _islandNotificationHistory.value =
@@ -223,6 +230,28 @@ object ClipboardHistoryStore {
         }
     }
 
+    fun clearLatestNotification() {
+        latestNotification = null
+    }
+
+    fun buildRedactedNotificationPulse(
+        context: Context,
+        key: String = "",
+        packageName: String,
+        accentColor: Int?,
+        silent: Boolean = false
+    ): NotificationPulse = createNotificationPulse(
+        context = context,
+        key = key,
+        packageName = packageName,
+        title = "",
+        textPreview = "",
+        accentColor = accentColor,
+        contentIntent = null,
+        actions = emptyList(),
+        silent = silent
+    )
+
     fun recordNotification(
         context: Context,
         key: String = "",
@@ -234,6 +263,42 @@ object ClipboardHistoryStore {
         actions: List<NotificationQuickAction> = emptyList(),
         silent: Boolean = false
     ): NotificationPulse {
+        if (isDeviceLocked(context)) {
+            latestNotification = null
+            return buildRedactedNotificationPulse(
+                context = context,
+                key = key,
+                packageName = packageName,
+                accentColor = accentColor,
+                silent = silent
+            )
+        }
+        val pulse = createNotificationPulse(
+            context = context,
+            key = key,
+            packageName = packageName,
+            title = title,
+            textPreview = textPreview,
+            accentColor = accentColor,
+            contentIntent = contentIntent,
+            actions = actions,
+            silent = silent
+        )
+        latestNotification = pulse
+        return pulse
+    }
+
+    private fun createNotificationPulse(
+        context: Context,
+        key: String,
+        packageName: String,
+        title: String,
+        textPreview: String,
+        accentColor: Int?,
+        contentIntent: PendingIntent?,
+        actions: List<NotificationQuickAction>,
+        silent: Boolean
+    ): NotificationPulse {
         val pm = context.packageManager
         val appName = runCatching {
             val info = pm.getApplicationInfo(packageName, 0)
@@ -242,7 +307,7 @@ object ClipboardHistoryStore {
         val iconBitmap = runCatching {
             pm.getApplicationIcon(packageName).toBitmap(72, 72)
         }.getOrNull()
-        val pulse = NotificationPulse(
+        return NotificationPulse(
             key = key,
             packageName = packageName,
             appName = appName,
@@ -255,8 +320,6 @@ object ClipboardHistoryStore {
             timestamp = System.currentTimeMillis(),
             silent = silent
         )
-        latestNotification = pulse
-        return pulse
     }
 
     fun hasScreenshotPermission(context: Context): Boolean {

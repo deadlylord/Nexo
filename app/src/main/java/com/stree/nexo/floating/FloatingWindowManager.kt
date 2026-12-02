@@ -158,10 +158,12 @@ object FloatingWindowRegistry {
             EdgePanelService.minimizeToBackground(appContext)
         }
 
+        if (!isKillablePackage(packageName, appContext.packageName)) return
+
         mainHandler.postDelayed({
             runCatching {
                 val am = appContext.getSystemService(android.app.ActivityManager::class.java)
-                am?.killBackgroundProcesses(packageName)
+                am?.killBackgroundProcesses(packageName.trim())
             }
         }, 260L)
     }
@@ -358,4 +360,17 @@ object FloatingWindowRegistry {
         }
         EdgePanelService.syncFloatingBubble(appContext)
     }
+}
+
+private val PROTECTED_SYSTEM_PACKAGES = setOf(
+    "android",
+    "com.android.systemui"
+)
+
+internal fun isKillablePackage(targetPackage: String, selfPackage: String): Boolean {
+    val target = targetPackage.trim()
+    if (target.isEmpty()) return false
+    if (target == selfPackage.trim()) return false
+    if (target in PROTECTED_SYSTEM_PACKAGES) return false
+    return true
 }

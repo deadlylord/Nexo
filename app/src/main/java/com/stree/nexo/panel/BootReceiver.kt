@@ -16,13 +16,18 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED &&
-            action != Intent.ACTION_LOCKED_BOOT_COMPLETED &&
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != "android.intent.action.QUICKBOOT_POWERON"
         ) return
 
-        if (!Prefs.isPanelEnabled(context) || !Settings.canDrawOverlays(context)) return
+        val appContext = context.applicationContext ?: context
+        runCatching {
+            SoundControl.restoreIfExpired(appContext)
+            SoundControl.reschedulePendingTimer(appContext)
+        }
 
-        runCatching { EdgePanelService.start(context) }
+        if (!Prefs.isPanelEnabled(appContext) || !Settings.canDrawOverlays(appContext)) return
+
+        runCatching { EdgePanelService.start(appContext) }
     }
 }
