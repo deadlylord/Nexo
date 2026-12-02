@@ -15,8 +15,18 @@ import android.provider.MediaStore
 import android.service.notification.NotificationListenerService
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.coroutineContext
 
 data class QueueTrack(
     val queueId: Long,
@@ -64,9 +74,9 @@ class MediaControlService : NotificationListenerService() {
             context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
 
         private fun selectController(list: List<MediaController>): MediaController? =
-            list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
-                ?: list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_BUFFERING }
-                ?: list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PAUSED }
+            list.firstOrNull { runCatching { it.playbackState?.state }.getOrNull() == PlaybackState.STATE_PLAYING }
+                ?: list.firstOrNull { runCatching { it.playbackState?.state }.getOrNull() == PlaybackState.STATE_BUFFERING }
+                ?: list.firstOrNull { runCatching { it.playbackState?.state }.getOrNull() == PlaybackState.STATE_PAUSED }
 
         fun activeController(context: Context): MediaController? {
             playback.value?.controller?.let { return it }
@@ -226,7 +236,20 @@ class MediaControlService : NotificationListenerService() {
 
     private val manager by lazy { getSystemService(MediaSessionManager::class.java) }
     private val component by lazy { ComponentName(this, MediaControlService::class.java) }
+    private val publishScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val publishMutex = Mutex()
+    private val publishStateLock = Any()
+    @Volatile
     private var controllers = emptyList<MediaController>()
+    private var publishJob: Job? = null
+    private var publishGeneration = 0L
+    private var queueForceVersion = 1L
+    private var queueCheckVersion = 0L
+    private var cachedQueueForceVersion = 0L
+    private var cachedQueueCheckVersion = 0L
+    private var cachedQueueToken: android.media.session.MediaSession.Token? = null
+    private var cachedQueueSignature: String? = null
+    private var cachedQueue: List<QueueTrack> = emptyList()
     private var lastNotifSignature: String = ""
     private var lastNotifTimestampMs: Long = 0L
     private var lastArtCacheKey: String? = null
@@ -234,8 +257,14 @@ class MediaControlService : NotificationListenerService() {
     private val queueArtCache = android.util.LruCache<String, android.graphics.Bitmap>(16)
     private val callback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) = publish()
-        override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
-        override fun onQueueChanged(queue: MutableList<android.media.session.MediaSession.QueueItem>?) = publish()
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            synchronized(publishStateLock) { queueCheckVersion++ }
+            publish()
+        }
+        override fun onQueueChanged(queue: MutableList<android.media.session.MediaSession.QueueItem>?) {
+            synchronized(publishStateLock) { queueForceVersion++ }
+            publish()
+        }
         override fun onSessionDestroyed() = reload()
     }
     private val sessions = MediaSessionManager.OnActiveSessionsChangedListener { reload() }
@@ -249,27 +278,74 @@ class MediaControlService : NotificationListenerService() {
 
     private fun reload() {
         controllers.forEach { runCatching { it.unregisterCallback(callback) } }
-        controllers = runCatching { manager.getActiveSessions(component).toList() }.getOrDefault(emptyList())
-        controllers.forEach { runCatching { it.registerCallback(callback) } }
+        val next = runCatching { manager.getActiveSessions(component).toList() }.getOrDefault(emptyList())
+        next.forEach { runCatching { it.registerCallback(callback) } }
+        synchronized(publishStateLock) {
+            controllers = next
+            queueForceVersion++
+        }
         publish()
     }
 
     private fun publish() {
-        val selected = selectController(controllers)
-        mutablePlayback.value = selected?.let { controller ->
-            val metadata = controller.metadata
-            val pb = controller.playbackState
-            val pkg = controller.packageName.orEmpty()
+        val snapshot = controllers
+        synchronized(publishStateLock) {
+            val gen = ++publishGeneration
+            publishJob?.cancel()
+            publishJob = publishScope.launch {
+                publishSnapshot(snapshot, gen)
+            }
+        }
+    }
+
+    private suspend fun publishSnapshot(snapshot: List<MediaController>, gen: Long) {
+        publishMutex.withLock {
+            coroutineContext.ensureActive()
+            if (synchronized(publishStateLock) { publishGeneration != gen }) return@withLock
+
+            val selected = selectController(snapshot)
+            if (selected == null) {
+                synchronized(publishStateLock) {
+                    if (publishGeneration == gen) {
+                        lastArtCacheKey = null
+                        lastScaledArt = null
+                        cachedQueueToken = null
+                        cachedQueueSignature = null
+                        cachedQueue = emptyList()
+                        mutablePlayback.value = null
+                    }
+                }
+                return@withLock
+            }
+
+            val metadata = runCatching { selected.metadata }.getOrNull()
+            val pb = runCatching { selected.playbackState }.getOrNull()
+            coroutineContext.ensureActive()
+
+            val pkg = selected.packageName.orEmpty()
             val trackTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
                 ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) ?: "Reproducción multimedia"
             val trackArtist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
             val rawArt = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
                 ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
                 ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+
+            var cachedArtKey: String? = null
+            var cachedArtBmp: android.graphics.Bitmap? = null
+            synchronized(publishStateLock) {
+                if (publishGeneration != gen) return@withLock
+                cachedArtKey = lastArtCacheKey
+                cachedArtBmp = lastScaledArt
+            }
+
+            var nextArtKey: String? = null
+            var nextArtBmp: android.graphics.Bitmap? = null
             val scaledArt = if (rawArt != null && !rawArt.isRecycled) {
                 val artKey = "$pkg|$trackTitle|$trackArtist|${rawArt.generationId}|${System.identityHashCode(rawArt)}"
-                val cached = lastScaledArt
-                if (artKey == lastArtCacheKey && cached != null && !cached.isRecycled) {
+                val cached = cachedArtBmp
+                if (artKey == cachedArtKey && cached != null && !cached.isRecycled) {
+                    nextArtKey = artKey
+                    nextArtBmp = cached
                     cached
                 } else {
                     runCatching {
@@ -277,41 +353,60 @@ class MediaControlService : NotificationListenerService() {
                             android.graphics.Bitmap.createScaledBitmap(rawArt, 120, 120, true)
                         } else rawArt
                     }.getOrNull().also { bmp ->
-                        lastArtCacheKey = if (bmp != null) artKey else null
-                        lastScaledArt = bmp
+                        nextArtKey = if (bmp != null) artKey else null
+                        nextArtBmp = bmp
                     }
                 }
             } else {
-                lastArtCacheKey = null
-                lastScaledArt = null
                 null
             }
-            val queueItems = runCatching {
-                controller.queue.orEmpty()
-                    .take(8)
-                    .mapNotNull { item ->
-                        val desc = item?.description ?: return@mapNotNull null
-                        val title = desc.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                        val iconBmp = desc.iconBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
-                            val qKey = "${item.queueId}|$title|${bmp.generationId}|${System.identityHashCode(bmp)}"
-                            queueArtCache.get(qKey)?.takeIf { !it.isRecycled } ?: runCatching {
-                                if (bmp.width > 128 || bmp.height > 128) {
-                                    android.graphics.Bitmap.createScaledBitmap(bmp, 120, 120, true)
-                                } else bmp
-                            }.getOrNull()?.also { scaled ->
-                                queueArtCache.put(qKey, scaled)
-                            }
-                        }
-                        QueueTrack(queueId = item.queueId, title = title, art = iconBmp)
-                    }
-            }.getOrDefault(emptyList())
+
+            coroutineContext.ensureActive()
+
+            val token = runCatching { selected.sessionToken }.getOrNull()
+            var snapForceVer = 0L
+            var snapCheckVer = 0L
+            var prevQueue: List<QueueTrack> = emptyList()
+            var prevQueueSig: String? = null
+            var forceRebuild = false
+            var canReuseWithoutIpc = false
+            synchronized(publishStateLock) {
+                if (publishGeneration != gen) return@withLock
+                snapForceVer = queueForceVersion
+                snapCheckVer = queueCheckVersion
+                prevQueue = cachedQueue
+                prevQueueSig = cachedQueueSignature
+                val sameToken = token != null && token == cachedQueueToken
+                val hasRecycled = cachedQueue.any { it.art?.isRecycled == true }
+                forceRebuild = !sameToken || hasRecycled || snapForceVer != cachedQueueForceVersion
+                canReuseWithoutIpc = !forceRebuild && snapCheckVer == cachedQueueCheckVersion
+            }
+
+            var nextQueueSignature = prevQueueSig
+            val queueItems = if (canReuseWithoutIpc) {
+                prevQueue
+            } else {
+                val rawQueue = runCatching { selected.queue.orEmpty().take(8) }.getOrDefault(emptyList())
+                coroutineContext.ensureActive()
+                val newSig = buildQueueSignature(rawQueue)
+                if (!forceRebuild && newSig == prevQueueSig) {
+                    nextQueueSignature = prevQueueSig
+                    prevQueue
+                } else {
+                    nextQueueSignature = newSig
+                    buildQueueTracks(rawQueue)
+                }
+            }
+
+            coroutineContext.ensureActive()
+
             val shuffleActive = detectShuffleActive(pb)
-            NowPlaying(
+            val nowPlaying = NowPlaying(
                 title = trackTitle,
                 artist = trackArtist,
                 playing = pb?.state == PlaybackState.STATE_PLAYING,
                 actions = pb?.actions ?: 0L,
-                controller = controller,
+                controller = selected,
                 packageName = pkg,
                 albumArt = scaledArt,
                 durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L,
@@ -321,7 +416,54 @@ class MediaControlService : NotificationListenerService() {
                 queue = queueItems,
                 isShuffleActive = shuffleActive
             )
+
+            synchronized(publishStateLock) {
+                if (publishGeneration != gen) return@withLock
+                lastArtCacheKey = nextArtKey
+                lastScaledArt = nextArtBmp
+                cachedQueueForceVersion = snapForceVer
+                cachedQueueCheckVersion = snapCheckVer
+                cachedQueueToken = token
+                cachedQueueSignature = nextQueueSignature
+                cachedQueue = queueItems
+                mutablePlayback.value = nowPlaying
+            }
         }
+    }
+
+    private fun buildQueueSignature(rawQueue: List<android.media.session.MediaSession.QueueItem?>): String {
+        if (rawQueue.isEmpty()) return ""
+        return buildString {
+            for (item in rawQueue) {
+                val desc = item?.description ?: continue
+                val title = desc.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                append(item.queueId).append('|')
+                append(title).append('|')
+                append(desc.iconUri?.toString().orEmpty()).append('|')
+                val bmp = desc.iconBitmap?.takeIf { !it.isRecycled }
+                if (bmp != null) append(bmp.width).append('x').append(bmp.height)
+                append(';')
+            }
+        }
+    }
+
+    private suspend fun buildQueueTracks(
+        rawQueue: List<android.media.session.MediaSession.QueueItem?>
+    ): List<QueueTrack> = rawQueue.mapNotNull { item ->
+        coroutineContext.ensureActive()
+        val desc = item?.description ?: return@mapNotNull null
+        val title = desc.title?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val iconBmp = desc.iconBitmap?.takeIf { !it.isRecycled }?.let { bmp ->
+            val qKey = "${item.queueId}|$title|${bmp.generationId}|${System.identityHashCode(bmp)}"
+            queueArtCache.get(qKey)?.takeIf { !it.isRecycled } ?: runCatching {
+                if (bmp.width > 128 || bmp.height > 128) {
+                    android.graphics.Bitmap.createScaledBitmap(bmp, 120, 120, true)
+                } else bmp
+            }.getOrNull()?.also { scaled ->
+                queueArtCache.put(qKey, scaled)
+            }
+        }
+        QueueTrack(queueId = item.queueId, title = title, art = iconBmp)
     }
 
     private fun detectShuffleActive(pb: PlaybackState?): Boolean {
@@ -360,12 +502,23 @@ class MediaControlService : NotificationListenerService() {
 
     private fun release() {
         runCatching { manager.removeOnActiveSessionsChangedListener(sessions) }
-        controllers.forEach { runCatching { it.unregisterCallback(callback) } }
-        controllers = emptyList()
-        lastArtCacheKey = null
-        lastScaledArt = null
-        queueArtCache.evictAll()
-        mutablePlayback.value = null
+        val prev = synchronized(publishStateLock) {
+            publishGeneration++
+            publishJob?.cancel()
+            publishJob = null
+            val old = controllers
+            controllers = emptyList()
+            lastArtCacheKey = null
+            lastScaledArt = null
+            cachedQueueToken = null
+            cachedQueueSignature = null
+            cachedQueue = emptyList()
+            queueForceVersion++
+            queueArtCache.evictAll()
+            mutablePlayback.value = null
+            old
+        }
+        prev.forEach { runCatching { it.unregisterCallback(callback) } }
     }
 
     override fun onNotificationPosted(
@@ -568,6 +721,7 @@ class MediaControlService : NotificationListenerService() {
 
     override fun onDestroy() {
         release()
+        publishScope.cancel()
         super.onDestroy()
     }
 }

@@ -31,6 +31,14 @@ class SplitScreenService : AccessibilityService() {
     private val observedWindowIds = mutableMapOf<String, Int>()
     private val observedOpenPkgs = mutableSetOf<String>()
     private val pendingMinimizeChecks = mutableMapOf<String, Runnable>()
+    private var inspectRunnableScheduled = false
+    private var pendingInspectEventPkg: String? = null
+    private val inspectWindowsRunnable = Runnable {
+        inspectRunnableScheduled = false
+        val pkg = pendingInspectEventPkg
+        pendingInspectEventPkg = null
+        inspectFloatingWindows(pkg)
+    }
     private var lastForegroundPackage: String? = null
     private var pendingFirstPackage: String? = null
     private var pendingSecondPackage: String? = null
@@ -76,7 +84,7 @@ class SplitScreenService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         ) {
-            inspectFloatingWindows(eventPkg)
+            scheduleFloatingWindowInspection(eventPkg)
         }
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val expected = waitingFor ?: return
@@ -127,9 +135,54 @@ class SplitScreenService : AccessibilityService() {
         return result
     }
 
+    private fun scheduleFloatingWindowInspection(eventPkg: String?) {
+        val entries = com.stree.nexo.floating.FloatingWindowRegistry.entries.value
+        if (entries.isEmpty() || entries.none { !it.minimized }) {
+            clearFloatingWindowTracking()
+            return
+        }
+        if (!eventPkg.isNullOrBlank()) {
+            pendingInspectEventPkg = eventPkg
+        }
+        floatingWindowHandler.removeCallbacks(inspectWindowsRunnable)
+        inspectRunnableScheduled = true
+        floatingWindowHandler.postDelayed(inspectWindowsRunnable, WINDOW_INSPECT_DEBOUNCE_MS)
+    }
+
+    private fun clearFloatingWindowTracking() {
+        if (inspectRunnableScheduled) {
+            floatingWindowHandler.removeCallbacks(inspectWindowsRunnable)
+            inspectRunnableScheduled = false
+        }
+        pendingInspectEventPkg = null
+        if (observedWindowIds.isNotEmpty()) observedWindowIds.clear()
+        if (observedOpenPkgs.isNotEmpty()) observedOpenPkgs.clear()
+        if (pendingMinimizeChecks.isNotEmpty()) {
+            pendingMinimizeChecks.values.forEach { floatingWindowHandler.removeCallbacks(it) }
+            pendingMinimizeChecks.clear()
+        }
+    }
+
+    private fun clearFloatingWindowCallbacks() {
+        floatingWindowHandler.removeCallbacksAndMessages(null)
+        inspectRunnableScheduled = false
+        pendingInspectEventPkg = null
+        pendingMinimizeChecks.clear()
+        observedWindowIds.clear()
+        observedOpenPkgs.clear()
+    }
+
     private fun inspectFloatingWindows(eventPkg: String?) {
-        val activeEntries = com.stree.nexo.floating.FloatingWindowRegistry.entries.value
-            .filter { !it.minimized }
+        val entries = com.stree.nexo.floating.FloatingWindowRegistry.entries.value
+        if (entries.isEmpty()) {
+            clearFloatingWindowTracking()
+            return
+        }
+        val activeEntries = entries.filter { !it.minimized }
+        if (activeEntries.isEmpty()) {
+            clearFloatingWindowTracking()
+            return
+        }
         val activePkgs = activeEntries.mapTo(mutableSetOf()) { it.packageName }
         observedWindowIds.keys.retainAll(activePkgs)
         observedOpenPkgs.retainAll(activePkgs)
@@ -141,7 +194,6 @@ class SplitScreenService : AccessibilityService() {
                 false
             }
         }
-        if (activeEntries.isEmpty()) return
 
         val appWindows = snapshotAppWindows()
         val freeform = appWindows.filter { it.isFreeform }
@@ -651,11 +703,15 @@ class SplitScreenService : AccessibilityService() {
 
     override fun onInterrupt() = clearPending()
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        clearFloatingWindowCallbacks()
+        clearPending()
+        if (instance === this) instance = null
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
-        floatingWindowHandler.removeCallbacksAndMessages(null)
-        pendingMinimizeChecks.clear()
-        observedWindowIds.clear()
-        observedOpenPkgs.clear()
+        clearFloatingWindowCallbacks()
         clearPending()
         if (instance === this) instance = null
         EdgePanelService.syncFloatingBubble(applicationContext)
@@ -668,6 +724,7 @@ class SplitScreenService : AccessibilityService() {
         private const val SETTLE_DELAY_MS = 500L
         private const val FALLBACK_DELAY_MS = 2_500L
         private const val SECOND_DELAY_MS = 750L
+        private const val WINDOW_INSPECT_DEBOUNCE_MS = 120L
         private var instance: SplitScreenService? = null
 
         fun isRunning(): Boolean = instance != null

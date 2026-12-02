@@ -28,6 +28,8 @@ object IconPackManager {
     private const val ICON_PACK_STUDIO_EXPORTED = "ginlemon.iconpackstudio.exported"
     private const val COMPOSITE_SIZE_PX = 192
     private const val MAX_FILTER_ITEMS = 25_000
+    private const val MAX_MASK_CACHE_ENTRIES = 32
+    private const val MAX_MISSING_MASK_ENTRIES = 128
 
     private val ICON_PACK_ACTIONS = listOf(
         "org.adw.launcher.THEMES",
@@ -47,13 +49,20 @@ object IconPackManager {
         val iconMasks: List<String>,
         val iconUpons: List<String>,
         val scale: Float
+    ) {
+        val maskCacheLock = Any()
+        val maskBitmaps = android.util.LruCache<String, Bitmap>(MAX_MASK_CACHE_ENTRIES)
+        val missingMasks = HashSet<String>()
+    }
+
+    private class PackCacheEntry(
+        val packageName: String,
+        val pack: LoadedPack?
     )
 
     private val lock = Any()
     @Volatile
-    private var cachedPack: LoadedPack? = null
-    @Volatile
-    private var cachedPackPackage: String? = null
+    private var cachedPack: PackCacheEntry? = null
 
     fun listInstalledIconPacks(context: Context): List<IconPackInfo> {
         val pm = context.packageManager
@@ -96,8 +105,13 @@ object IconPackManager {
 
     fun clearCache() {
         synchronized(lock) {
+            cachedPack?.pack?.let { oldPack ->
+                synchronized(oldPack.maskCacheLock) {
+                    oldPack.maskBitmaps.evictAll()
+                    oldPack.missingMasks.clear()
+                }
+            }
             cachedPack = null
-            cachedPackPackage = null
         }
     }
 
@@ -133,12 +147,19 @@ object IconPackManager {
     }
 
     private fun getOrLoadPack(context: Context, packPkg: String): LoadedPack? {
-        if (cachedPackPackage == packPkg) return cachedPack
+        val snapshot = cachedPack
+        if (snapshot != null && snapshot.packageName == packPkg) return snapshot.pack
         synchronized(lock) {
-            if (cachedPackPackage == packPkg) return cachedPack
+            val current = cachedPack
+            if (current != null && current.packageName == packPkg) return current.pack
+            current?.pack?.let { oldPack ->
+                synchronized(oldPack.maskCacheLock) {
+                    oldPack.maskBitmaps.evictAll()
+                    oldPack.missingMasks.clear()
+                }
+            }
             val loaded = runCatching { loadPackInternal(context, packPkg) }.getOrNull()
-            cachedPack = loaded
-            cachedPackPackage = packPkg
+            cachedPack = PackCacheEntry(packPkg, loaded)
             return loaded
         }
     }
@@ -252,11 +273,28 @@ object IconPackManager {
 
     private fun loadPackBitmap(pack: LoadedPack, names: List<String>, seed: Int): Bitmap? {
         if (names.isEmpty()) return null
-        val name = names[abs(seed) % names.size]
-        val drawable = loadPackDrawable(pack, name) ?: return null
-        return runCatching {
-            drawable.toBitmap(COMPOSITE_SIZE_PX, COMPOSITE_SIZE_PX, Bitmap.Config.ARGB_8888)
-        }.getOrNull()
+        val idx = (abs(seed.toLong()) % names.size).toInt()
+        val name = names[idx]
+        synchronized(pack.maskCacheLock) {
+            pack.maskBitmaps.get(name)?.takeIf { !it.isRecycled }?.let { return it }
+            if (name in pack.missingMasks) return null
+        }
+        val decoded = loadPackDrawable(pack, name)?.let { drawable ->
+            runCatching {
+                drawable.toBitmap(COMPOSITE_SIZE_PX, COMPOSITE_SIZE_PX, Bitmap.Config.ARGB_8888)
+            }.getOrNull()
+        }
+        synchronized(pack.maskCacheLock) {
+            if (decoded != null) {
+                pack.maskBitmaps.get(name)?.takeIf { !it.isRecycled }?.let { return it }
+                pack.maskBitmaps.put(name, decoded)
+                return decoded
+            }
+            if (pack.missingMasks.size < MAX_MISSING_MASK_ENTRIES) {
+                pack.missingMasks.add(name)
+            }
+        }
+        return null
     }
 
     private fun compositeWithMask(

@@ -3,6 +3,7 @@ package com.stree.nexo
 import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.stree.nexo.data.ClipboardHistoryStore
 import com.stree.nexo.data.Haptics
 import com.stree.nexo.data.PanelSide
@@ -69,6 +71,7 @@ import com.stree.nexo.ui.theme.NexoTheme
 import com.stree.nexo.ui.theme.PanelTheme
 import com.stree.nexo.ui.theme.visualSpec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,15 +81,33 @@ class QuickClipActivity : ComponentActivity() {
 
     private var refreshTick by mutableIntStateOf(0)
     private var pendingDeleteUri: Uri? = null
+    private var screenshotQueryJob: Job? = null
+
+    private fun refreshLatestScreenshot(
+        force: Boolean = false,
+        notifyPanel: Boolean = false
+    ) {
+        if (!force && screenshotQueryJob?.isActive == true) return
+        if (force) screenshotQueryJob?.cancel()
+        screenshotQueryJob = lifecycleScope.launch(Dispatchers.IO) {
+            ClipboardHistoryStore.queryLatestScreenshot(this@QuickClipActivity)
+            withContext(Dispatchers.Main) {
+                if (notifyPanel) {
+                    EdgePanelService.refresh(this@QuickClipActivity)
+                }
+                refreshTick++
+            }
+        }
+    }
 
     private val imagePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            ClipboardHistoryStore.queryLatestScreenshot(this)
-            EdgePanelService.refresh(this)
+            refreshLatestScreenshot(force = true, notifyPanel = true)
+        } else {
+            refreshTick++
         }
-        refreshTick++
     }
 
     private val deleteLauncher = registerForActivityResult(
@@ -94,7 +115,7 @@ class QuickClipActivity : ComponentActivity() {
     ) { result ->
         if (result.resultCode == RESULT_OK) {
             pendingDeleteUri?.let { ClipboardHistoryStore.clearScreenshot(it) }
-            ClipboardHistoryStore.queryLatestScreenshot(this)
+            refreshLatestScreenshot(force = true)
             Toast.makeText(this, "Captura eliminada", Toast.LENGTH_SHORT).show()
             refreshTick++
         }
@@ -106,7 +127,7 @@ class QuickClipActivity : ComponentActivity() {
         if (hasFocus) {
             ClipboardHistoryStore.readSystemClipboard(this)
             if (ClipboardHistoryStore.hasScreenshotPermission(this)) {
-                ClipboardHistoryStore.queryLatestScreenshot(this)
+                refreshLatestScreenshot()
             }
             refreshTick++
         }
@@ -141,9 +162,7 @@ class QuickClipActivity : ComponentActivity() {
                         delay(120)
                         ClipboardHistoryStore.readSystemClipboard(this@QuickClipActivity)
                         if (ClipboardHistoryStore.hasScreenshotPermission(this@QuickClipActivity)) {
-                            withContext(Dispatchers.IO) {
-                                ClipboardHistoryStore.queryLatestScreenshot(this@QuickClipActivity)
-                            }
+                            refreshLatestScreenshot()
                         }
                         refreshTick++
                     }
@@ -412,14 +431,18 @@ class QuickClipActivity : ComponentActivity() {
                 Toast.makeText(this, "No se pudo eliminar la captura", Toast.LENGTH_SHORT).show()
             }
         } else {
-            val deleted = runCatching { contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
-            if (deleted) {
-                ClipboardHistoryStore.clearScreenshot(uri)
-                ClipboardHistoryStore.queryLatestScreenshot(this)
-                Toast.makeText(this, "Captura eliminada", Toast.LENGTH_SHORT).show()
-                refreshTick++
-            } else {
-                Toast.makeText(this, "No se pudo eliminar la captura", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch(Dispatchers.IO) {
+                val deleted = runCatching { contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
+                withContext(Dispatchers.Main) {
+                    if (deleted) {
+                        ClipboardHistoryStore.clearScreenshot(uri)
+                        refreshLatestScreenshot(force = true)
+                        Toast.makeText(this@QuickClipActivity, "Captura eliminada", Toast.LENGTH_SHORT).show()
+                        refreshTick++
+                    } else {
+                        Toast.makeText(this@QuickClipActivity, "No se pudo eliminar la captura", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
@@ -594,8 +617,23 @@ private fun ScreenshotTabContent(
                         decoder.setTargetSampleSize(sample)
                     }
                 } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, entry.uri)
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(entry.uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, bounds)
+                    }
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    var sample = 1
+                    while (maxDim / (sample * 2) >= 520) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    context.contentResolver.openInputStream(entry.uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, opts)
+                    }
                 }
             }.getOrNull()
         }

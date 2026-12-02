@@ -1,5 +1,7 @@
 package com.stree.nexo.floating
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
@@ -16,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.LruCache
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -58,9 +61,18 @@ class FloatingAppBubbleController(
     private var dismissCircle: TextView? = null
     private var backStackView: View? = null
     private var mainRingView: FrameLayout? = null
+    private var mainRingBackground: GradientDrawable? = null
     private var appIconView: ImageView? = null
     private var menuIndicatorView: View? = null
     private var countBadge: TextView? = null
+    private var countBadgeBackground: GradientDrawable? = null
+
+    private val iconCache = LruCache<String, Drawable>(ICON_CACHE_SIZE)
+    private var renderedTopPackage: String? = null
+    private var renderedTopLabel: String? = null
+    private var renderedEntryCount: Int = -1
+    private var renderedActiveMinimizeMode: Boolean = false
+    private var renderedThemeRevision: Int = Int.MIN_VALUE
 
     private var snapRight: Boolean = Prefs.panelSide(context) == PanelSide.END
     private var savedYRatio: Float = 0.36f
@@ -69,8 +81,9 @@ class FloatingAppBubbleController(
     private var screenInteractive: Boolean =
         context.getSystemService(PowerManager::class.java)?.isInteractive ?: true
 
-    // Gestión de toque simple vs doble toque
+    // Gestión de toque simple vs doble toque y pulsación larga
     private var pendingSingleTap: Runnable? = null
+    private var pendingLongPress: Runnable? = null
 
     fun setScreenInteractive(interactive: Boolean) {
         if (screenInteractive == interactive) return
@@ -116,21 +129,46 @@ class FloatingAppBubbleController(
         snapAnimator?.cancel()
         snapAnimator = null
         cancelPendingSingleTap()
+        cancelPendingLongPress()
         handler.removeCallbacksAndMessages(null)
         hideBubbleOnly()
     }
 
     private fun hideBubbleOnly() {
+        snapAnimator?.cancel()
+        snapAnimator = null
         cancelPendingSingleTap()
+        cancelPendingLongPress()
         hideDismissTarget()
-        bubbleRoot?.let { runCatching { wm.removeView(it) } }
+        bubbleRoot?.let {
+            it.animate().cancel()
+            runCatching { wm.removeView(it) }
+        }
         bubbleRoot = null
         bubbleParams = null
         backStackView = null
         mainRingView = null
+        mainRingBackground = null
         appIconView = null
         menuIndicatorView = null
         countBadge = null
+        countBadgeBackground = null
+        resetRenderCache()
+    }
+
+    private fun resetRenderCache() {
+        renderedTopPackage = null
+        renderedTopLabel = null
+        renderedEntryCount = -1
+        renderedActiveMinimizeMode = false
+        renderedThemeRevision = Int.MIN_VALUE
+    }
+
+    private fun resolveAppIcon(packageName: String): Drawable? {
+        iconCache.get(packageName)?.let { return it }
+        return runCatching {
+            context.packageManager.getApplicationIcon(packageName)
+        }.getOrNull()?.also { iconCache.put(packageName, it) }
     }
 
 
@@ -191,13 +229,14 @@ class FloatingAppBubbleController(
         )
 
         // Burbuja circular principal con el icono de la app minimizada
+        val ringBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.argb(238, 18, 20, 30))
+            setStroke(px(2), accentColor())
+        }
         val ring = FrameLayout(context).apply {
             elevation = px(7).toFloat()
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(238, 18, 20, 30))
-                setStroke(px(2), accentColor())
-            }
+            background = ringBg
         }
 
         val iconView = ImageView(context).apply {
@@ -233,12 +272,16 @@ class FloatingAppBubbleController(
         )
 
         // Contador de apps minimizadas (abajo a la derecha para nunca chocar con el indicador superior)
+        val badgeBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+        }
         val badge = TextView(context).apply {
             textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             includeFontPadding = false
+            background = badgeBg
             elevation = px(10).toFloat()
             visibility = View.GONE
         }
@@ -258,24 +301,41 @@ class FloatingAppBubbleController(
             bubbleParams = params
             backStackView = backCard
             mainRingView = ring
+            mainRingBackground = ringBg
             appIconView = iconView
             menuIndicatorView = indicator
             countBadge = badge
+            countBadgeBackground = badgeBg
         }
     }
 
     private fun renderBubble(entries: List<FloatingAppEntry>, activeMinimizeMode: Boolean) {
+        if (bubbleRoot == null) return
         val top = entries.firstOrNull() ?: return
+        val entryCount = entries.size
+        val themeRevision = Prefs.themeRevision
+        if (renderedTopPackage == top.packageName &&
+            renderedTopLabel == top.label &&
+            renderedEntryCount == entryCount &&
+            renderedActiveMinimizeMode == activeMinimizeMode &&
+            renderedThemeRevision == themeRevision
+        ) {
+            return
+        }
+        renderedTopPackage = top.packageName
+        renderedTopLabel = top.label
+        renderedEntryCount = entryCount
+        renderedActiveMinimizeMode = activeMinimizeMode
+        renderedThemeRevision = themeRevision
+
         val accent = accentColor()
 
-        (mainRingView?.background as? GradientDrawable)?.apply {
+        mainRingBackground?.apply {
             setColor(if (activeMinimizeMode) Color.argb(214, 18, 20, 30) else Color.argb(238, 18, 20, 30))
             setStroke(px(2), if (activeMinimizeMode) Color.argb(215, 255, 255, 255) else accent)
         }
 
-        val drawable = runCatching {
-            context.packageManager.getApplicationIcon(top.packageName)
-        }.getOrNull()
+        val drawable = resolveAppIcon(top.packageName)
         appIconView?.apply {
             setImageDrawable(drawable)
             alpha = if (activeMinimizeMode) 0.86f else 1f
@@ -283,7 +343,7 @@ class FloatingAppBubbleController(
 
         (menuIndicatorView?.background as? MenuIndicatorDrawable)?.updateAccent(accent)
 
-        backStackView?.visibility = if (!activeMinimizeMode && entries.size > 1) View.VISIBLE else View.GONE
+        backStackView?.visibility = if (!activeMinimizeMode && entryCount > 1) View.VISIBLE else View.GONE
 
         bubbleRoot?.contentDescription = if (activeMinimizeMode) {
             "Minimizar ${top.label} a burbuja. Toca para minimizar, doble toque para menú de ventanas."
@@ -297,18 +357,16 @@ class FloatingAppBubbleController(
                     visibility = View.VISIBLE
                     text = "—"
                     textSize = 12f
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
+                    countBadgeBackground?.apply {
                         setColor(accent)
                         setStroke(px(1), Color.argb(235, 14, 16, 24))
                     }
                 }
-                entries.size > 1 -> {
+                entryCount > 1 -> {
                     visibility = View.VISIBLE
-                    text = entries.size.toString()
+                    text = entryCount.toString()
                     textSize = 10.5f
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
+                    countBadgeBackground?.apply {
                         setColor(accent)
                         setStroke(px(1), Color.argb(225, 14, 16, 24))
                     }
@@ -339,6 +397,11 @@ class FloatingAppBubbleController(
         pendingSingleTap = null
     }
 
+    private fun cancelPendingLongPress() {
+        pendingLongPress?.let { handler.removeCallbacks(it) }
+        pendingLongPress = null
+    }
+
     private fun attachBubbleTouchLogic(root: FrameLayout, params: WindowManager.LayoutParams) {
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
         var startRawX = 0f
@@ -351,7 +414,8 @@ class FloatingAppBubbleController(
         var isSecondTap = false
 
         val longPressRunnable = Runnable {
-            if (!dragging && !isSecondTap) {
+            pendingLongPress = null
+            if (!dragging && !isSecondTap && bubbleRoot === root) {
                 longPressFired = true
                 cancelPendingSingleTap()
                 Haptics.perform(context, strong = true)
@@ -376,10 +440,11 @@ class FloatingAppBubbleController(
                     if (pendingSingleTap != null) {
                         cancelPendingSingleTap()
                         isSecondTap = true
-                        handler.removeCallbacks(longPressRunnable)
+                        cancelPendingLongPress()
                     } else {
                         isSecondTap = false
-                        handler.removeCallbacks(longPressRunnable)
+                        cancelPendingLongPress()
+                        pendingLongPress = longPressRunnable
                         handler.postDelayed(longPressRunnable, LONG_PRESS_TIMEOUT_MS)
                     }
                     true
@@ -392,7 +457,7 @@ class FloatingAppBubbleController(
                         dragging = true
                         isSecondTap = false
                         cancelPendingSingleTap()
-                        handler.removeCallbacks(longPressRunnable)
+                        cancelPendingLongPress()
                         showDismissTarget()
                     }
                     if (dragging) {
@@ -413,7 +478,7 @@ class FloatingAppBubbleController(
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    handler.removeCallbacks(longPressRunnable)
+                    cancelPendingLongPress()
                     if (dragging) {
                         isSecondTap = false
                         val shouldDismiss = hoveringDismiss && event.actionMasked == MotionEvent.ACTION_UP
@@ -482,7 +547,9 @@ class FloatingAppBubbleController(
             .scaleY(1.12f)
             .setDuration(90L)
             .withEndAction {
-                root.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
+                if (bubbleRoot === root) {
+                    root.animate().scaleX(1f).scaleY(1f).setDuration(90L).start()
+                }
             }
             .start()
         onOpenMenu(false)
@@ -501,9 +568,19 @@ class FloatingAppBubbleController(
             duration = 210L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
+                if (bubbleRoot !== root) return@addUpdateListener
                 params.x = anim.animatedValue as Int
                 runCatching { wm.updateViewLayout(root, params) }
             }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (snapAnimator === animation) snapAnimator = null
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    if (snapAnimator === animation) snapAnimator = null
+                }
+            })
             start()
         }
     }
@@ -568,7 +645,10 @@ class FloatingAppBubbleController(
     }
 
     private fun hideDismissTarget() {
-        dismissTarget?.let { runCatching { wm.removeView(it) } }
+        dismissTarget?.let {
+            it.animate().cancel()
+            runCatching { wm.removeView(it) }
+        }
         dismissTarget = null
         dismissCircle = null
     }
@@ -662,6 +742,7 @@ class FloatingAppBubbleController(
     }
 
     companion object {
+        private const val ICON_CACHE_SIZE = 16
         private const val DOUBLE_TAP_TIMEOUT_MS = 260L
         private const val LONG_PRESS_TIMEOUT_MS = 520L
     }
