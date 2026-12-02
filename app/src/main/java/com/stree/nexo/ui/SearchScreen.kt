@@ -85,7 +85,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.graphics.SolidColor
-import com.stree.nexo.QuickClipActivity
 import com.stree.nexo.data.PanelPage
 import com.stree.nexo.panel.SplitScreenService
 import kotlin.math.PI
@@ -97,46 +96,47 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.CompareArrows
-import androidx.compose.material.icons.filled.Accessibility
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BatterySaver
-import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.DataUsage
-import androidx.compose.material.icons.filled.DeveloperMode
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Nfc
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Gesture
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VpnKey
-import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.rounded.AccessibilityNew
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Contactless
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SdStorage
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VpnLock
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -178,6 +178,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -1216,6 +1217,26 @@ internal fun ItemIcon(item: SearchItem, size: Dp = 38.dp) {
 
 @Composable
 private fun FallbackIcon(item: SearchItem) {
+    if (item.type == ItemType.SETTING) {
+        val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+        val visual = quickSettingVisual(item.title)
+        val tint = visual.tint(isLightSurface)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(tint.copy(alpha = if (isLightSurface) 0.14f else 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = visual.icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        return
+    }
+
     val icon = if (item.isPersonShortcut()) {
         Icons.Filled.Person
     } else if (item.id.startsWith("store:") && item.type == ItemType.CUSTOM) {
@@ -1226,7 +1247,7 @@ private fun FallbackIcon(item: SearchItem) {
         ItemType.APP -> Icons.Filled.Search
         ItemType.SHORTCUT -> Icons.Filled.Star
         ItemType.CONTACT -> Icons.Filled.Person
-        ItemType.SETTING -> quickSettingIcon(item.title)
+        ItemType.SETTING -> Icons.Rounded.Tune
         ItemType.CUSTOM -> Icons.Filled.Star
     }
 
@@ -1544,23 +1565,6 @@ fun SearchPanel(
             }, 120L)
         }
     }
-    val openQuickClip: (String) -> Unit = { clipMode ->
-        Haptics.perform(context)
-        runCatching {
-            context.startActivity(
-                Intent(context, QuickClipActivity::class.java)
-                    .putExtra("mode", clipMode)
-                    .addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
-                            Intent.FLAG_ACTIVITY_NO_ANIMATION
-                    )
-            )
-        }.onFailure {
-            Toast.makeText(context, "No se pudo abrir la tarjeta rápida", Toast.LENGTH_SHORT).show()
-        }
-        dismissPanel()
-    }
     val pullDownDensity = LocalDensity.current
     val panelPullDownConnection = remember(pullDownDensity) {
         val thresholdPx = with(pullDownDensity) { 72.dp.toPx() }
@@ -1836,9 +1840,6 @@ fun SearchPanel(
                                                 QuickSettingsPage(
                                                     state = state,
                                                     onItemClick = launchPanelItem,
-                                                    onOpenSettings = onOpenSettings,
-                                                    onOpenQuickClip = openQuickClip,
-                                                    onOpenFloating = onOpenFloating,
                                                     onItemLongClick = { actionItemSlot = null; actionItem = it },
                                                     columns = panelColumns,
                                                     iconScale = panelIconScale,
@@ -2357,13 +2358,6 @@ private fun FooterSoundWaveCanvas(
     }
 }
 
-private data class QuickEntry(
-    val label: String,
-    val icon: ImageVector,
-    val item: SearchItem?,
-    val action: (() -> Unit)? = null
-)
-
 @Composable
 private fun PanelTabs(selected: Int, onSelect: (Int) -> Unit) {
     val tabs = listOf(
@@ -2578,57 +2572,28 @@ private fun SearchPage(
 private fun QuickSettingsPage(
     state: SearchUiState,
     onItemClick: (SearchItem) -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenQuickClip: (String) -> Unit = {},
-    onOpenFloating: (SearchItem) -> Unit = {},
     onItemLongClick: (SearchItem) -> Unit = {},
     columns: Int = 5,
     iconScale: Float = 1f,
     spacingDp: Int = 0,
     showLabels: Boolean = true
 ) {
-    val settings = state.allItems.filter { it.type == ItemType.SETTING }
     val preferredOrder = listOf(
-        "Batería", "Bluetooth", "Seguridad", "Wi-Fi", "Almacenamiento",
-        "Aplicaciones", "Pantalla", "Sonido", "Ubicación",
-        "Idioma", "Fecha y hora", "Accesibilidad", "NFC", "VPN",
-        "Pantalla de inicio", "Opciones de desarrollador", "Ajustes"
+        "Wi-Fi", "Bluetooth", "Datos móviles", "Pantalla", "Sonido",
+        "Batería", "Almacenamiento", "Aplicaciones", "Ubicación",
+        "Seguridad", "Idioma", "Fecha y hora", "Accesibilidad",
+        "NFC", "VPN", "Pantalla de inicio", "Opciones de desarrollador", "Ajustes"
     )
-    val ordered = preferredOrder.mapNotNull { title ->
-        settings.firstOrNull { it.title == title }
+    val orderedSettings = remember(state.allItems) {
+        val settings = state.allItems.filter { it.type == ItemType.SETTING }
+        val byTitle = settings.associateBy { it.title }
+        val primary = preferredOrder.mapNotNull { byTitle[it] }
+        val rest = settings.filter { it.title !in preferredOrder }
+        primary + rest
     }
-
-    val entries = buildList {
-        add(QuickEntry("Capturas", Icons.Filled.Image, null) { onOpenQuickClip("screenshot") })
-        add(QuickEntry("Portapapeles", Icons.Filled.ContentPaste, null) { onOpenQuickClip("clipboard") })
-        ordered.forEachIndexed { index, item ->
-            add(
-                QuickEntry(
-                    label = if (item.title == "Batería") "Ahorro" else item.title,
-                    icon = quickSettingIcon(item.title),
-                    item = item
-                )
-            )
-            if (index == 4) {
-                add(QuickEntry("Perfil", Icons.Filled.Person, null))
-            }
-        }
-        if (ordered.size <= 4) {
-            add(QuickEntry("Perfil", Icons.Filled.Person, null))
-        }
-    }
-
-    // Recientes, frecuentes y para esta hora juntos, compactados en una sola cuadrícula
-    // con el mismo número de columnas, escala y espaciado del tema del panel.
     val cols = columns.coerceIn(3, 6)
-    val recent = state.sections.firstOrNull { it.title == "Recientes" }?.items.orEmpty()
-    val frequent = state.sections.firstOrNull { it.title == "Frecuentes" }?.items.orEmpty()
-    val hourly = state.sections.firstOrNull { it.title == "Para esta hora" }?.items.orEmpty()
-    val suggestions = (recent + frequent + hourly)
-        .distinctBy { it.id }
-        .take(cols * 3)
 
-    if (state.loading && entries.isEmpty() && suggestions.isEmpty()) {
+    if (state.loading && orderedSettings.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         return
     }
@@ -2636,101 +2601,78 @@ private fun QuickSettingsPage(
     LazyVerticalGrid(
         columns = GridCells.Fixed(cols),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 10.dp),
+        contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(spacingDp.dp),
-        verticalArrangement = Arrangement.spacedBy(spacingDp.dp)
+        verticalArrangement = Arrangement.spacedBy((spacingDp + 4).dp)
     ) {
-        if (suggestions.isNotEmpty()) {
-            item(key = "h_suggestions", span = { GridItemSpan(maxLineSpan) }) {
-                CompactGridTitle("Recientes y frecuentes")
-            }
-            items(suggestions, key = { "sug:${it.id}" }) { item ->
-                ResultTile(
-                    item = item,
-                    pinned = item.id in state.pinnedIds,
-                    showLabel = showLabels,
-                    iconScale = iconScale,
-                    onClick = { onItemClick(item) },
-                    onDoubleClick = if (ItemLauncher.canOpenFloating(item)) {
-                        { onOpenFloating(item) }
-                    } else null,
-                    onLongClick = { onItemLongClick(item) }
-                )
-            }
-        }
-        item(key = "h_settings", span = { GridItemSpan(maxLineSpan) }) {
-            CompactGridTitle("Ajustes rápidos", topPadding = if (suggestions.isNotEmpty()) 6 else 2)
-        }
-        items(entries, key = { "setting:${it.label}" }) { entry ->
+        items(orderedSettings, key = { it.id }) { item ->
             QuickSettingTile(
-                entry = entry,
+                item = item,
                 showLabel = showLabels,
-                iconScale = iconScale
-            ) {
-                when {
-                    entry.action != null -> entry.action.invoke()
-                    entry.item != null -> onItemClick(entry.item)
-                    else -> onOpenSettings()
-                }
-            }
+                iconScale = iconScale,
+                onClick = { onItemClick(item) },
+                onLongClick = { onItemLongClick(item) }
+            )
         }
     }
 }
 
-@Composable
-private fun CompactGridTitle(title: String, topPadding: Int = 2) {
-    Text(
-        text = title.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.7.sp,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 6.dp, end = 6.dp, top = topPadding.dp, bottom = 2.dp)
-    )
-}
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun QuickSettingTile(
-    entry: QuickEntry,
+    item: SearchItem,
     showLabel: Boolean = true,
     iconScale: Float = 1f,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val visual = quickSettingVisual(item.title)
+    val accent = visual.tint(isLightSurface)
+    val label = quickSettingLabel(item.title)
+    val tileBg = accent.copy(alpha = if (isLightSurface) 0.14f else 0.19f)
+    val tileBorder = accent.copy(alpha = if (isLightSurface) 0.28f else 0.38f)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = if (showLabel) 66.dp else 48.dp)
+            .heightIn(min = if (showLabel) 68.dp else 50.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 1.dp, vertical = 2.dp),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 2.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         BoxWithConstraints {
             val scale = iconScale.coerceIn(0.75f, 1.35f)
-            val base = (maxWidth * 0.58f).coerceIn(26.dp, 50.dp)
-            val iconSize = (base * scale).coerceAtMost((maxWidth * 0.80f).coerceAtLeast(22.dp))
-            Box(
-                modifier = Modifier
-                    .size(iconSize)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
-                contentAlignment = Alignment.Center
+            val base = (maxWidth * 0.58f).coerceIn(28.dp, 52.dp)
+            val iconSize = (base * scale).coerceAtMost((maxWidth * 0.80f).coerceAtLeast(24.dp))
+            val tileShape = RoundedCornerShape((iconSize * 0.34f).coerceIn(10.dp, 18.dp))
+            Surface(
+                modifier = Modifier.size(iconSize),
+                shape = tileShape,
+                color = tileBg,
+                border = BorderStroke(0.9.dp, tileBorder),
+                tonalElevation = 0.dp
             ) {
-                Icon(
-                    imageVector = entry.icon,
-                    contentDescription = entry.label,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size((iconSize * 0.52f).coerceIn(14.dp, 26.dp))
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = visual.icon,
+                        contentDescription = label,
+                        tint = accent,
+                        modifier = Modifier.size((iconSize * 0.54f).coerceIn(15.dp, 28.dp))
+                    )
+                }
             }
         }
         if (showLabel) {
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(4.dp))
             Text(
-                text = entry.label,
+                text = label,
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 lineHeight = 13.sp,
@@ -3092,25 +3034,39 @@ private fun AppGridTile(
     }
 }
 
-private fun quickSettingIcon(title: String): ImageVector = when (title) {
-    "Wi-Fi" -> Icons.Filled.Wifi
-    "Bluetooth" -> Icons.Filled.Bluetooth
-    "Datos móviles" -> Icons.Filled.DataUsage
-    "Pantalla" -> Icons.Filled.Brightness6
-    "Sonido" -> Icons.AutoMirrored.Filled.VolumeUp
-    "Batería" -> Icons.Filled.BatterySaver
-    "Almacenamiento" -> Icons.Filled.Storage
-    "Aplicaciones" -> Icons.Filled.Apps
-    "Ubicación" -> Icons.Filled.LocationOn
-    "Idioma" -> Icons.Filled.Translate
-    "Fecha y hora" -> Icons.Filled.Schedule
-    "Accesibilidad" -> Icons.Filled.Accessibility
-    "Seguridad" -> Icons.Filled.Security
-    "Opciones de desarrollador" -> Icons.Filled.DeveloperMode
-    "VPN" -> Icons.Filled.VpnKey
-    "NFC" -> Icons.Filled.Nfc
-    "Pantalla de inicio" -> Icons.Filled.Home
-    else -> Icons.Filled.Settings
+private data class QuickSettingVisual(
+    val icon: ImageVector,
+    val darkTint: Color,
+    val lightTint: Color
+) {
+    fun tint(isLightSurface: Boolean): Color = if (isLightSurface) lightTint else darkTint
+}
+
+private fun quickSettingVisual(title: String): QuickSettingVisual = when (title) {
+    "Wi-Fi" -> QuickSettingVisual(Icons.Rounded.Wifi, Color(0xFF60A5FA), Color(0xFF1D4ED8))
+    "Bluetooth" -> QuickSettingVisual(Icons.Rounded.Bluetooth, Color(0xFF818CF8), Color(0xFF4338CA))
+    "Datos móviles" -> QuickSettingVisual(Icons.Rounded.SignalCellularAlt, Color(0xFF38BDF8), Color(0xFF0369A1))
+    "NFC" -> QuickSettingVisual(Icons.Rounded.Contactless, Color(0xFF22D3EE), Color(0xFF0E7490))
+    "VPN" -> QuickSettingVisual(Icons.Rounded.VpnLock, Color(0xFFA78BFA), Color(0xFF6D28D9))
+    "Pantalla" -> QuickSettingVisual(Icons.Rounded.LightMode, Color(0xFFFBBF24), Color(0xFFB45309))
+    "Sonido" -> QuickSettingVisual(Icons.AutoMirrored.Rounded.VolumeUp, Color(0xFFFB923C), Color(0xFFC2410C))
+    "Batería" -> QuickSettingVisual(Icons.Rounded.BatteryChargingFull, Color(0xFF4ADE80), Color(0xFF15803D))
+    "Ubicación" -> QuickSettingVisual(Icons.Rounded.LocationOn, Color(0xFF34D399), Color(0xFF047857))
+    "Seguridad" -> QuickSettingVisual(Icons.Rounded.Shield, Color(0xFFC084FC), Color(0xFF7E22CE))
+    "Accesibilidad" -> QuickSettingVisual(Icons.Rounded.AccessibilityNew, Color(0xFF60A5FA), Color(0xFF1D4ED8))
+    "Aplicaciones" -> QuickSettingVisual(Icons.Rounded.GridView, Color(0xFF2DD4BF), Color(0xFF0F766E))
+    "Almacenamiento" -> QuickSettingVisual(Icons.Rounded.SdStorage, Color(0xFF38BDF8), Color(0xFF0369A1))
+    "Idioma" -> QuickSettingVisual(Icons.Rounded.Translate, Color(0xFFF472B6), Color(0xFFBE185D))
+    "Fecha y hora" -> QuickSettingVisual(Icons.Rounded.Schedule, Color(0xFFA78BFA), Color(0xFF6D28D9))
+    "Pantalla de inicio" -> QuickSettingVisual(Icons.Rounded.Home, Color(0xFF2DD4BF), Color(0xFF0F766E))
+    "Opciones de desarrollador" -> QuickSettingVisual(Icons.Rounded.Terminal, Color(0xFFA3E635), Color(0xFF4D7C0F))
+    else -> QuickSettingVisual(Icons.Rounded.Tune, Color(0xFF94A3B8), Color(0xFF475569))
+}
+
+private fun quickSettingLabel(title: String): String = when (title) {
+    "Opciones de desarrollador" -> "Desarrollador"
+    "Pantalla de inicio" -> "Inicio"
+    else -> title
 }
 
 private enum class PanelAddKind {

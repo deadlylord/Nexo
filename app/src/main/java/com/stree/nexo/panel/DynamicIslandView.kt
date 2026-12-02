@@ -7,12 +7,10 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.media.AudioManager
 import android.os.Bundle
@@ -332,16 +330,6 @@ class DynamicIslandView(context: Context) : View(context) {
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
-    private val musicGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-    }
-    private val musicBorderMatrix = Matrix()
-    private val musicBorderColors = IntArray(6)
-    private val musicBorderPositions = floatArrayOf(0f, 0.22f, 0.48f, 0.72f, 0.90f, 1f)
-    private var cachedMusicSweep: SweepGradient? = null
-    private var cachedMusicSweepKey: Long = Long.MIN_VALUE
-    private var cachedMusicSweepCx: Float = Float.NaN
-    private var cachedMusicSweepCy: Float = Float.NaN
     private val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
@@ -1061,19 +1049,6 @@ class DynamicIslandView(context: Context) : View(context) {
                 Color.argb(backgroundAlpha, 0, 0, 0)
             }
             canvas.drawRoundRect(pillRect, cornerRadius, cornerRadius, bgPaint)
-        }
-
-        // Borde multicolor animado con halo sutil mientras suena música en modos multimedia
-        if ((state.mode == IslandMode.COMPACT_MEDIA || state.mode == IslandMode.EXPANDED_MEDIA) && state.playing) {
-            drawAnimatedMusicBorder(
-                canvas = canvas,
-                rect = pillRect,
-                cornerRadius = cornerRadius,
-                accentArgb = accentArgb,
-                primaryArgb = primaryArgb,
-                secondaryArgb = secondaryArgb,
-                secondaryAccentArgb = secondaryAccentArgb
-            )
         }
 
         // Burbuja satélite independiente (modo burbuja dividida estilo iPhone)
@@ -2405,79 +2380,6 @@ class DynamicIslandView(context: Context) : View(context) {
             }
             borderPaint.shader = null
         }
-    }
-
-    private fun drawAnimatedMusicBorder(
-        canvas: Canvas,
-        rect: RectF,
-        cornerRadius: Float,
-        accentArgb: Int,
-        primaryArgb: Int,
-        secondaryArgb: Int,
-        secondaryAccentArgb: Int
-    ) {
-        val cx = rect.centerX()
-        val cy = rect.centerY()
-        val brightR = ((Color.red(accentArgb) + 255) / 2).coerceIn(140, 255)
-        val brightG = ((Color.green(secondaryArgb) + 255) / 2).coerceIn(140, 255)
-        val brightB = ((Color.blue(primaryArgb) + 255) / 2).coerceIn(160, 255)
-        val brightAccent = Color.argb(242, brightR, brightG, brightB)
-
-        val key = (accentArgb.toLong() shl 32) xor
-            (primaryArgb.toLong() * 31L) xor
-            (secondaryArgb.toLong() * 131L) xor
-            secondaryAccentArgb.toLong()
-
-        var sweep = cachedMusicSweep
-        if (sweep == null || cachedMusicSweepKey != key || cachedMusicSweepCx != cx || cachedMusicSweepCy != cy) {
-            musicBorderColors[0] = withAlpha(accentArgb, 238)
-            musicBorderColors[1] = withAlpha(primaryArgb, 228)
-            musicBorderColors[2] = brightAccent
-            musicBorderColors[3] = withAlpha(secondaryArgb, 228)
-            musicBorderColors[4] = withAlpha(secondaryAccentArgb, 215)
-            musicBorderColors[5] = withAlpha(accentArgb, 238)
-            sweep = SweepGradient(cx, cy, musicBorderColors, musicBorderPositions)
-            cachedMusicSweep = sweep
-            cachedMusicSweepKey = key
-            cachedMusicSweepCx = cx
-            cachedMusicSweepCy = cy
-        }
-
-        val angleDeg = (eqPhase * (180f / Math.PI.toFloat())) % 360f
-        musicBorderMatrix.setRotate(angleDeg, cx, cy)
-        sweep.setLocalMatrix(musicBorderMatrix)
-
-        // Halo sutil animado a lo largo del contorno
-        val glowStroke = dp(3.0f)
-        val glowInset = glowStroke * 0.5f
-        borderInsetRect.set(
-            rect.left + glowInset,
-            rect.top + glowInset,
-            rect.right - glowInset,
-            rect.bottom - glowInset
-        )
-        musicGlowPaint.strokeWidth = glowStroke
-        musicGlowPaint.shader = sweep
-        musicGlowPaint.alpha = 88
-        val glowRadius = (cornerRadius - glowInset).coerceAtLeast(0f)
-        canvas.drawRoundRect(borderInsetRect, glowRadius, glowRadius, musicGlowPaint)
-        musicGlowPaint.shader = null
-
-        // Contorno principal nítido multicolor
-        val strokePx = dp(1.45f)
-        val inset = strokePx * 0.5f
-        borderInsetRect.set(
-            rect.left + inset,
-            rect.top + inset,
-            rect.right - inset,
-            rect.bottom - inset
-        )
-        borderPaint.strokeWidth = strokePx
-        borderPaint.shader = sweep
-        borderPaint.alpha = 255
-        val borderRadius = (cornerRadius - inset).coerceAtLeast(0f)
-        canvas.drawRoundRect(borderInsetRect, borderRadius, borderRadius, borderPaint)
-        borderPaint.shader = null
     }
 
     private fun drawShuffleGlyph(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
