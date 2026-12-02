@@ -28,14 +28,14 @@ private val dashSuffixRegex = Regex(
 )
 private val multiSpaceRegex = Regex("""\s{2,}""")
 
-private fun cleanTrackTitle(raw: String): String {
+internal fun cleanTrackTitle(raw: String): String {
     var cleaned = raw.trim()
     cleaned = bracketSuffixRegex.replace(cleaned, "")
     cleaned = dashSuffixRegex.replace(cleaned, "")
     return multiSpaceRegex.replace(cleaned, " ").trim()
 }
 
-private fun cleanArtistName(raw: String): String {
+internal fun cleanArtistName(raw: String): String {
     val trimmed = raw.trim()
     val primary = trimmed.split(",", "&", " feat.", " ft.", ignoreCase = true)
         .firstOrNull()?.trim().orEmpty()
@@ -146,11 +146,10 @@ private fun hasSyncedLyrics(obj: JSONObject): Boolean =
 private fun hasUsableLyrics(obj: JSONObject): Boolean =
     hasSyncedLyrics(obj) || (!obj.isNull("plainLyrics") && obj.optString("plainLyrics").isNotBlank())
 
-private fun parseSongLyrics(it: JSONObject): SongLyrics? {
-    val lrc = if (it.isNull("syncedLyrics")) "" else it.optString("syncedLyrics")
+internal fun parseLrcTimedLyrics(lrc: String): List<TimedLyric> {
     val offset = offsetTag.find(lrc)?.groupValues?.get(1)?.toLongOrNull()
         ?.coerceIn(-60_000L, 60_000L) ?: 0L
-    val timed = lrc.lineSequence().flatMap { line ->
+    return lrc.lineSequence().flatMap { line ->
         val marks = timestamp.findAll(line).toList()
         val lyric = line.substring((marks.lastOrNull()?.range?.last ?: -1) + 1).trim()
         marks.asSequence().map { mark ->
@@ -160,6 +159,11 @@ private fun parseSongLyrics(it: JSONObject): SongLyrics? {
             TimedLyric((time - offset).coerceAtLeast(0L), lyric)
         }
     }.sortedBy(TimedLyric::positionMs).toList()
+}
+
+private fun parseSongLyrics(it: JSONObject): SongLyrics? {
+    val lrc = if (it.isNull("syncedLyrics")) "" else it.optString("syncedLyrics")
+    val timed = parseLrcTimedLyrics(lrc)
     val plain = if (it.isNull("plainLyrics")) emptyList() else {
         it.optString("plainLyrics").lineSequence().map(String::trim)
             .filter(String::isNotEmpty).toList()

@@ -1,6 +1,7 @@
 package com.stree.nexo.data
 
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 
 object SettingsActions {
@@ -11,10 +12,17 @@ object SettingsActions {
         val keywords: String
     )
 
+    private val dataUsageAction: String
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            Settings.ACTION_DATA_USAGE_SETTINGS
+        } else {
+            Settings.ACTION_WIRELESS_SETTINGS
+        }
+
     private val specs = listOf(
         Spec("Wi-Fi", Settings.ACTION_WIFI_SETTINGS, "wifi inalambrica red redes"),
         Spec("Bluetooth", Settings.ACTION_BLUETOOTH_SETTINGS, "bluetooth dispositivos"),
-        Spec("Datos móviles", Settings.ACTION_DATA_USAGE_SETTINGS, "datos moviles internet red"),
+        Spec("Datos móviles", dataUsageAction, "datos moviles internet red"),
         Spec("Pantalla", Settings.ACTION_DISPLAY_SETTINGS, "pantalla brillo modo oscuro"),
         Spec("Sonido", Settings.ACTION_SOUND_SETTINGS, "sonido volumen timbre"),
         Spec("Batería", Settings.ACTION_BATTERY_SAVER_SETTINGS, "bateria ahorro energia"),

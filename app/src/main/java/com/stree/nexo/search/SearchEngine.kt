@@ -47,22 +47,32 @@ object SearchEngine {
             .toList()
     }
 
+    internal fun matchScore(
+        title: String,
+        keywords: String,
+        query: String
+    ): Int? {
+        val normalizedQuery = normalize(query)
+        val tokens = normalizedQuery.split(separators).filter { it.isNotBlank() }
+        if (tokens.isEmpty()) return null
+
+        val normalizedTitle = normalize(title)
+        val normalizedKeywords = normalize(keywords)
+
+        var total = 0
+        for (token in tokens) {
+            total += tokenScore(token, normalizedTitle, normalizedKeywords) ?: return null
+        }
+        return total
+    }
+
     private fun score(
         item: SearchItem,
         query: String,
         usage: UsageStore,
         pinnedIds: Set<String>
     ): Int? {
-        val tokens = query.split(separators).filter { it.isNotBlank() }
-        if (tokens.isEmpty()) return null
-
-        val title = normalize(item.title)
-        val keywords = normalize(item.keywords)
-
-        var total = 0
-        for (token in tokens) {
-            total += tokenScore(token, title, keywords) ?: return null
-        }
+        val total = matchScore(item.title, item.keywords, query) ?: return null
 
         val useCount = usage.count(item.id).coerceAtMost(25)
         val ageMs = System.currentTimeMillis() - usage.lastUsed(item.id)

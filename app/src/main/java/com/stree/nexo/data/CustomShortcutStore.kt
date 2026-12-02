@@ -57,23 +57,25 @@ class CustomShortcutStore(context: Context) {
         prefs.edit().putString("items", array.toString()).apply()
     }
 
-    private fun normalizeTarget(target: String): String {
-        val trimmed = target.trim()
-        if (trimmed.isEmpty()) return ""
-        val hasExplicitScheme = "://" in trimmed ||
-            Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(trimmed)
-        val candidate = if (hasExplicitScheme) trimmed else "https://$trimmed"
-        val scheme = runCatching { android.net.Uri.parse(candidate).scheme?.lowercase() }.getOrNull()
-        return if (scheme != null && (scheme in SAFE_EXTERNAL_SCHEMES || scheme in INTERNAL_SCHEMES)) {
-            candidate
-        } else {
-            ""
-        }
-    }
+    private fun normalizeTarget(target: String): String = normalizeTargetUrl(target)
 
     companion object {
         private val SAFE_EXTERNAL_SCHEMES = setOf("https", "http", "mailto", "tel", "spotify", "geo")
         private val INTERNAL_SCHEMES = setOf("nexo-pair", "nexo-folder", "nexo-app", "nexo-contact")
+        private val EXPLICIT_SCHEME_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):")
+
+        internal fun normalizeTargetUrl(target: String): String {
+            val trimmed = target.trim()
+            if (trimmed.isEmpty()) return ""
+            val schemeMatch = EXPLICIT_SCHEME_REGEX.find(trimmed)
+            val candidate = if (schemeMatch != null) trimmed else "https://$trimmed"
+            val scheme = schemeMatch?.groupValues?.get(1)?.lowercase() ?: "https"
+            return if (scheme in SAFE_EXTERNAL_SCHEMES || scheme in INTERNAL_SCHEMES) {
+                candidate
+            } else {
+                ""
+            }
+        }
 
         fun isSafeExternalUri(uri: android.net.Uri?): Boolean {
             val scheme = uri?.scheme?.lowercase() ?: return false

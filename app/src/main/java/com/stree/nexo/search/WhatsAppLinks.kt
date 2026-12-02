@@ -35,8 +35,7 @@ object WhatsAppLinks {
             .orEmpty()
     }
 
-    /** Número en formato E.164 sin el signo +, listo para wa.me. */
-    fun digits(context: Context, raw: String): String? {
+    internal fun parseInternationalDigits(raw: String): String? {
         val compact = raw.trim().replace(Regex("[\\s().\\-]"), "")
         if (compact.isBlank()) return null
 
@@ -45,7 +44,15 @@ object WhatsAppLinks {
             compact.startsWith("00") -> compact.drop(2)
             else -> ""
         }
-        if (international.matches(phonePattern)) return international
+        return international.takeIf { it.matches(phonePattern) }
+    }
+
+    /** Número en formato E.164 sin el signo +, listo para wa.me. */
+    fun digits(context: Context, raw: String): String? {
+        parseInternationalDigits(raw)?.let { return it }
+
+        val compact = raw.trim().replace(Regex("[\\s().\\-]"), "")
+        if (compact.isBlank()) return null
 
         val country = countryIso(context)
         if (country.isNotBlank()) {
