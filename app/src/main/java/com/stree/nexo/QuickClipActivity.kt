@@ -67,7 +67,6 @@ import com.stree.nexo.ui.PanelSurface
 import com.stree.nexo.ui.disableSystemTransitions
 import com.stree.nexo.ui.finishNoSystemAnimation
 import com.stree.nexo.ui.gradientTint
-import com.stree.nexo.ui.theme.NexoTheme
 import com.stree.nexo.ui.theme.PanelTheme
 import com.stree.nexo.ui.theme.visualSpec
 import kotlinx.coroutines.Dispatchers
@@ -143,13 +142,13 @@ class QuickClipActivity : ComponentActivity() {
         val side = Prefs.panelSide(this)
 
         setContent {
-            NexoTheme(darkTheme = true) {
-                val style = remember(Prefs.themeRevision) { Prefs.panelStyle(this) }
-                val light = remember(Prefs.themeRevision) { Prefs.panelLightBackground(this) }
-                val themeSpec = remember(style, light) { style.visualSpec(light = light) }
-                val iconBrush = remember(themeSpec) { themeSpec.actionIconBrush }
+            val revision = Prefs.themeRevision
+            val style = remember(revision) { Prefs.panelStyle(this) }
+            val light = remember(revision) { Prefs.panelLightBackground(this) }
+            val themeSpec = remember(style, light, revision) { style.visualSpec(this, light = light) }
+            val iconBrush = remember(themeSpec) { themeSpec.actionIconBrush }
 
-                PanelTheme(style) {
+            PanelTheme(style) {
                     val scope = rememberCoroutineScope()
                     var shown by remember { mutableStateOf(false) }
                     var closing by remember { mutableStateOf(false) }
@@ -353,7 +352,6 @@ class QuickClipActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }

@@ -41,7 +41,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -165,6 +164,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -527,60 +527,78 @@ fun SearchBody(
             val context = LocalContext.current
 
             var showEmptySlots by remember { mutableStateOf(false) }
-            val sections = if (showSectionHeaders) state.sections else {
-                val unified = state.sections.flatMap { it.items }.distinctBy { it.id }
-                if (onAddSlot != null && state.query.isBlank()) {
-                    val pinned = unified.filter { it.id in state.pinnedIds }
-                    val slots = linkedMapOf<Int, SearchItem>()
-                    val unslotted = mutableListOf<SearchItem>()
-                    pinned.forEach { item ->
-                        val explicit = state.pinnedSlots[item.id]
-                        if (explicit != null && explicit >= 0 && explicit !in slots) {
-                            slots[explicit] = item
-                        } else {
-                            unslotted += item
+            val hasAddSlot = onAddSlot != null
+            val isBlankQuery = state.query.isBlank()
+            val sections = remember(
+                showSectionHeaders,
+                state.sections,
+                hasAddSlot,
+                isBlankQuery,
+                state.pinnedIds,
+                state.pinnedSlots,
+                gridColumns,
+                minFillSlots,
+                showEmptySlots
+            ) {
+                if (showSectionHeaders) state.sections else {
+                    val unified = state.sections.flatMap { it.items }.distinctBy { it.id }
+                    if (hasAddSlot && isBlankQuery) {
+                        val pinned = unified.filter { it.id in state.pinnedIds }
+                        val slots = linkedMapOf<Int, SearchItem>()
+                        val unslotted = mutableListOf<SearchItem>()
+                        pinned.forEach { item ->
+                            val explicit = state.pinnedSlots[item.id]
+                            if (explicit != null && explicit >= 0 && explicit !in slots) {
+                                slots[explicit] = item
+                            } else {
+                                unslotted += item
+                            }
                         }
-                    }
-                    var cursor = 0
-                    unslotted.forEach { item ->
-                        while (cursor in slots) cursor++
-                        slots[cursor] = item
-                        cursor++
-                    }
-                    val cols = gridColumns.coerceIn(3, 6)
-                    val suggestions = ArrayDeque(unified.filterNot { it.id in state.pinnedIds })
-                    val maxPinnedEnd = (slots.keys.maxOrNull() ?: -1) + 1
-                    val rawEnd = maxOf(
-                        maxPinnedEnd,
-                        minFillSlots,
-                        if (showEmptySlots) cols * 6 else 0
-                    )
-                    val end = if (rawEnd > 0 && rawEnd % cols != 0) {
-                        ((rawEnd + cols - 1) / cols) * cols
-                    } else rawEnd
-                    val cells = (0 until end).mapNotNull { position ->
-                        slots[position]
-                            ?: (if (!showEmptySlots) suggestions.removeFirstOrNull() else null)
-                            ?: if (showEmptySlots) SearchItem("empty-slot:$position", "Añadir", "", ItemType.CUSTOM) else null
-                    }
-                    if (cells.isEmpty()) emptyList() else listOf(ResultSection("", cells))
-                } else if (unified.isEmpty()) emptyList() else listOf(ResultSection("", unified))
+                        var cursor = 0
+                        unslotted.forEach { item ->
+                            while (cursor in slots) cursor++
+                            slots[cursor] = item
+                            cursor++
+                        }
+                        val cols = gridColumns.coerceIn(3, 6)
+                        val suggestions = ArrayDeque(unified.filterNot { it.id in state.pinnedIds })
+                        val maxPinnedEnd = (slots.keys.maxOrNull() ?: -1) + 1
+                        val rawEnd = maxOf(
+                            maxPinnedEnd,
+                            minFillSlots,
+                            if (showEmptySlots) cols * 6 else 0
+                        )
+                        val end = if (rawEnd > 0 && rawEnd % cols != 0) {
+                            ((rawEnd + cols - 1) / cols) * cols
+                        } else rawEnd
+                        val cells = (0 until end).mapNotNull { position ->
+                            slots[position]
+                                ?: (if (!showEmptySlots) suggestions.removeFirstOrNull() else null)
+                                ?: if (showEmptySlots) SearchItem("empty-slot:$position", "Añadir", "", ItemType.CUSTOM) else null
+                        }
+                        if (cells.isEmpty()) emptyList() else listOf(ResultSection("", cells))
+                    } else if (unified.isEmpty()) emptyList() else listOf(ResultSection("", unified))
+                }
             }
             val bestId = if (listMode) state.firstMatch()?.id else null
             var draggedId by remember { mutableStateOf<String?>(null) }
             var dragOffset by remember { mutableStateOf(Offset.Zero) }
             var dropTargetId by remember { mutableStateOf<String?>(null) }
             val cellBounds = remember { mutableMapOf<String, androidx.compose.ui.geometry.Rect>() }
-            val displaySlots = sections.flatMap { it.items }.withIndex().associate { it.value.id to it.index }
+            val displaySlots = remember(sections) {
+                sections.flatMap { it.items }.withIndex().associate { it.value.id to it.index }
+            }
             val currentDisplaySlots by rememberUpdatedState(displaySlots)
             val openActions: (SearchItem) -> Unit = { target ->
                 if (onItemLongClickAtSlot != null) onItemLongClickAtSlot(target, currentDisplaySlots[target.id])
                 else onItemLongClick(target)
             }
             val gestureScope = rememberCoroutineScope()
-            val itemKeys = sections.flatMap { section ->
-                section.items.map { item -> "result:${section.title}:${item.id}" to item.id }
-            }.toMap()
+            val itemKeys = remember(sections) {
+                sections.flatMap { section ->
+                    section.items.map { item -> "result:${section.title}:${item.id}" to item.id }
+                }.toMap()
+            }
             val currentItemKeys by rememberUpdatedState(itemKeys)
 
             // Al anclar/quitar elementos la lista cambia de secciones: vuelve arriba
@@ -624,6 +642,7 @@ fun SearchBody(
                 ) {
                     item(
                         key = "pin_hint",
+                        contentType = "pin_hint",
                         span = { GridItemSpan(maxLineSpan) }
                     ) {
                         PinHint()
@@ -633,6 +652,7 @@ fun SearchBody(
                 if (showContactsHint) {
                     item(
                         key = "contacts_hint",
+                        contentType = "contacts_hint",
                         span = { GridItemSpan(maxLineSpan) }
                     ) {
                         ContactsHint(onRequestContacts)
@@ -641,13 +661,26 @@ fun SearchBody(
 
                 sections.forEach { section ->
                     if (showSectionHeaders && !bottomAnchored) {
-                        item(key = "section_${section.title}", span = { GridItemSpan(maxLineSpan) }) {
+                        item(
+                            key = "section_${section.title}",
+                            contentType = "section_header",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
                             SectionHeader(section.title, resultSide)
                         }
                     }
                     items(
                         items = section.items,
                         key = { "result:${section.title}:${it.id}" },
+                        contentType = { item ->
+                            val pinnedContact = item.type == ItemType.CONTACT && item.id in state.pinnedIds
+                            when {
+                                item.id.startsWith("empty-slot:") -> "empty_slot"
+                                item.type == ItemType.CONTACT && !pinnedContact -> "contact_row"
+                                !listMode && (pinnedContact || item.showsAsTile()) -> "tile"
+                                else -> "row"
+                            }
+                        },
                         span = { item ->
                             if (!listMode && (item.showsAsTile() ||
                                 (item.type == ItemType.CONTACT && item.id in state.pinnedIds))
@@ -847,7 +880,11 @@ fun SearchBody(
                         }
                     }
                     if (showSectionHeaders && bottomAnchored) {
-                        item(key = "section_${section.title}", span = { GridItemSpan(maxLineSpan) }) {
+                        item(
+                            key = "section_${section.title}",
+                            contentType = "section_header",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
                             SectionHeader(section.title, resultSide)
                         }
                     }
@@ -856,6 +893,7 @@ fun SearchBody(
                 if (sections.isEmpty() && !state.loading) {
                     item(
                         key = "empty",
+                        contentType = "empty",
                         span = { GridItemSpan(maxLineSpan) }
                     ) {
                         Box(
@@ -877,6 +915,7 @@ fun SearchBody(
                 if (state.shortcutsBlocked && showShortcutsNote) {
                     item(
                         key = "shortcuts_note",
+                        contentType = "shortcuts_note",
                         span = { GridItemSpan(maxLineSpan) }
                     ) {
                         NoteCard(
@@ -2001,7 +2040,7 @@ fun SearchPanel(
             title = { Text(folder.title) },
             text = {
                 LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.height(300.dp)) {
-                    items(apps, key = { it.id }) { app ->
+                    items(apps, key = { it.id }, contentType = { "folder_app_tile" }) { app ->
                         ResultTile(app, false, true, onClick = {
                             openFolder = null
                             onItemClick(app)
@@ -2235,7 +2274,7 @@ private fun FooterSoundWaveCanvas(
     modifier: Modifier = Modifier
 ) {
     val transition = rememberInfiniteTransition(label = "footerSoundWave")
-    val phase by transition.animateFloat(
+    val phaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -2244,7 +2283,7 @@ private fun FooterSoundWaveCanvas(
         ),
         label = "wavePhase"
     )
-    val drift by transition.animateFloat(
+    val driftState = transition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -2257,94 +2296,32 @@ private fun FooterSoundWaveCanvas(
     val wavePath2 = remember { Path() }
     val wavePath3 = remember { Path() }
 
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        if (w <= 1f || h <= 1f) return@Canvas
-
-        // Resplandor ambiental inferior sutil
-        drawRect(
-            brush = Brush.verticalGradient(
+    val waveModifier = remember(primaryColor, secondaryColor, activePillColor) {
+        Modifier.drawWithCache {
+            val ambientBrush = Brush.verticalGradient(
                 colors = listOf(
                     Color.Transparent,
                     activePillColor.copy(alpha = 0.24f),
                     primaryColor.copy(alpha = 0.14f)
                 )
             )
-        )
-
-        // Barras armónicas sutiles detrás de los botones
-        val barCount = 18
-        val stepX = w / (barCount + 1)
-        val centerY = h * 0.56f
-        val maxBarHalfH = h * 0.30f
-        for (i in 0 until barCount) {
-            val t = (i + 1).toFloat() / (barCount + 1)
-            val envelope = sin(t * PI).toFloat()
-            val mod = 0.35f + 0.65f * abs(sin(phase * 1.2f + i * 0.62f + drift * 0.4f)).toFloat()
-            val halfH = (maxBarHalfH * envelope * mod).coerceAtLeast(2f)
-            val x = stepX * (i + 1)
-            val barColor = if (i % 2 == 0) primaryColor else secondaryColor
-            drawLine(
-                color = barColor.copy(alpha = 0.16f),
-                start = Offset(x, centerY - halfH),
-                end = Offset(x, centerY + halfH),
-                strokeWidth = 2.2.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        }
-
-        // Tres ondas senoidales fluidas superpuestas con envolvente suave en los extremos
-        val samples = 48
-        val dx = w / samples
-        wavePath1.reset()
-        wavePath2.reset()
-        wavePath3.reset()
-        for (i in 0..samples) {
-            val x = i * dx
-            val t = i.toFloat() / samples
-            val env = sin(t * PI).toFloat()
-            val y1 = h * 0.58f + sin(t * 2.0 * PI * 1.8 + phase).toFloat() * h * 0.22f * env
-            val y2 = h * 0.55f + sin(t * 2.0 * PI * 2.4 - phase * 1.25f + drift).toFloat() * h * 0.17f * env
-            val y3 = h * 0.62f + sin(t * 2.0 * PI * 1.3 + phase * 0.85f + 1.4).toFloat() * h * 0.14f * env
-            if (i == 0) {
-                wavePath1.moveTo(x, y1)
-                wavePath2.moveTo(x, y2)
-                wavePath3.moveTo(x, y3)
-            } else {
-                wavePath1.lineTo(x, y1)
-                wavePath2.lineTo(x, y2)
-                wavePath3.lineTo(x, y3)
-            }
-        }
-
-        drawPath(
-            path = wavePath3,
-            brush = Brush.horizontalGradient(
+            val wave3Brush = Brush.horizontalGradient(
                 listOf(
                     Color.Transparent,
                     primaryColor.copy(alpha = 0.26f),
                     secondaryColor.copy(alpha = 0.24f),
                     Color.Transparent
                 )
-            ),
-            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
-        )
-        drawPath(
-            path = wavePath2,
-            brush = Brush.horizontalGradient(
+            )
+            val wave2Brush = Brush.horizontalGradient(
                 listOf(
                     Color.Transparent,
                     secondaryColor.copy(alpha = 0.34f),
                     primaryColor.copy(alpha = 0.30f),
                     Color.Transparent
                 )
-            ),
-            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-        )
-        drawPath(
-            path = wavePath1,
-            brush = Brush.horizontalGradient(
+            )
+            val wave1Brush = Brush.horizontalGradient(
                 listOf(
                     Color.Transparent,
                     primaryColor.copy(alpha = 0.42f),
@@ -2352,10 +2329,77 @@ private fun FooterSoundWaveCanvas(
                     secondaryColor.copy(alpha = 0.38f),
                     Color.Transparent
                 )
-            ),
-            style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
-        )
+            )
+            val barStrokePx = 2.2.dp.toPx()
+            val stroke3 = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
+            val stroke2 = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+            val stroke1 = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+            val evenBarColor = primaryColor.copy(alpha = 0.16f)
+            val oddBarColor = secondaryColor.copy(alpha = 0.16f)
+
+            onDrawBehind {
+                val w = size.width
+                val h = size.height
+                if (w <= 1f || h <= 1f) return@onDrawBehind
+
+                val phase = phaseState.value
+                val drift = driftState.value
+
+                // Resplandor ambiental inferior sutil
+                drawRect(brush = ambientBrush)
+
+                // Barras armónicas sutiles detrás de los botones
+                val barCount = 18
+                val stepX = w / (barCount + 1)
+                val centerY = h * 0.56f
+                val maxBarHalfH = h * 0.30f
+                for (i in 0 until barCount) {
+                    val t = (i + 1).toFloat() / (barCount + 1)
+                    val envelope = sin(t * PI).toFloat()
+                    val mod = 0.35f + 0.65f * abs(sin(phase * 1.2f + i * 0.62f + drift * 0.4f)).toFloat()
+                    val halfH = (maxBarHalfH * envelope * mod).coerceAtLeast(2f)
+                    val x = stepX * (i + 1)
+                    drawLine(
+                        color = if (i % 2 == 0) evenBarColor else oddBarColor,
+                        start = Offset(x, centerY - halfH),
+                        end = Offset(x, centerY + halfH),
+                        strokeWidth = barStrokePx,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Tres ondas senoidales fluidas superpuestas con envolvente suave en los extremos
+                val samples = 48
+                val dx = w / samples
+                wavePath1.rewind()
+                wavePath2.rewind()
+                wavePath3.rewind()
+                for (i in 0..samples) {
+                    val x = i * dx
+                    val t = i.toFloat() / samples
+                    val env = sin(t * PI).toFloat()
+                    val y1 = h * 0.58f + sin(t * 2.0 * PI * 1.8 + phase).toFloat() * h * 0.22f * env
+                    val y2 = h * 0.55f + sin(t * 2.0 * PI * 2.4 - phase * 1.25f + drift).toFloat() * h * 0.17f * env
+                    val y3 = h * 0.62f + sin(t * 2.0 * PI * 1.3 + phase * 0.85f + 1.4).toFloat() * h * 0.14f * env
+                    if (i == 0) {
+                        wavePath1.moveTo(x, y1)
+                        wavePath2.moveTo(x, y2)
+                        wavePath3.moveTo(x, y3)
+                    } else {
+                        wavePath1.lineTo(x, y1)
+                        wavePath2.lineTo(x, y2)
+                        wavePath3.lineTo(x, y3)
+                    }
+                }
+
+                drawPath(path = wavePath3, brush = wave3Brush, style = stroke3)
+                drawPath(path = wavePath2, brush = wave2Brush, style = stroke2)
+                drawPath(path = wavePath1, brush = wave1Brush, style = stroke1)
+            }
+        }
     }
+
+    Spacer(modifier = modifier.then(waveModifier))
 }
 
 @Composable
@@ -2447,16 +2491,24 @@ private fun SearchPage(
     Column(if (wrapHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
 
         if (state.query.isBlank() && !state.loading && state.error == null) {
-            val pinned = state.sections.flatMap { it.items }.filter {
-                it.id in state.pinnedIds && it.type != ItemType.SETTING
-            }.distinctBy { it.id }
-            val fallbackApps = state.allItems.filter { it.type == ItemType.APP && it.id !in state.pinnedIds }
-            val frequentPool = state.frequentApps
-                .ifEmpty { fallbackApps }
-                .filterNot { it.id in state.pinnedIds }
-            val recentPool = state.recentApps
-                .ifEmpty { fallbackApps }
-                .filterNot { it.id in state.pinnedIds }
+            val pinned = remember(state.sections, state.pinnedIds) {
+                state.sections.flatMap { it.items }.filter {
+                    it.id in state.pinnedIds && it.type != ItemType.SETTING
+                }.distinctBy { it.id }
+            }
+            val fallbackApps = remember(state.allItems, state.pinnedIds) {
+                state.allItems.filter { it.type == ItemType.APP && it.id !in state.pinnedIds }
+            }
+            val frequentPool = remember(state.frequentApps, fallbackApps, state.pinnedIds) {
+                state.frequentApps
+                    .ifEmpty { fallbackApps }
+                    .filterNot { it.id in state.pinnedIds }
+            }
+            val recentPool = remember(state.recentApps, fallbackApps, state.pinnedIds) {
+                state.recentApps
+                    .ifEmpty { fallbackApps }
+                    .filterNot { it.id in state.pinnedIds }
+            }
             // Las apps ancladas ocupan sus posiciones y los huecos visibles se reparten
             // dinámicamente entre Frecuentes y Recientes (sin duplicar ancladas ni entre sí).
             BoxWithConstraints(
@@ -2502,26 +2554,31 @@ private fun SearchPage(
                 val frequentCount = (freeSlots + 1) / 2
                 val recentCount = (freeSlots - frequentCount).coerceAtLeast(0)
 
-                val pickedFrequent = frequentPool.take(frequentCount)
-                val pickedFrequentIds = pickedFrequent.map { it.id }.toSet()
-                val pickedRecent = recentPool.filterNot { it.id in pickedFrequentIds }.take(recentCount)
-                val pickedAllIds = pickedFrequentIds + pickedRecent.map { it.id }
-                val remainder = (recentPool + frequentPool + fallbackApps)
-                    .filterNot { it.id in pickedAllIds }
-                    .distinctBy { it.id }
-                val dynamicFill = pickedFrequent + pickedRecent + remainder
+                val dynamicFill = remember(frequentPool, recentPool, fallbackApps, frequentCount, recentCount) {
+                    val pickedFrequent = frequentPool.take(frequentCount)
+                    val pickedFrequentIds = pickedFrequent.map { it.id }.toSet()
+                    val pickedRecent = recentPool.filterNot { it.id in pickedFrequentIds }.take(recentCount)
+                    val pickedAllIds = pickedFrequentIds + pickedRecent.map { it.id }
+                    val remainder = (recentPool + frequentPool + fallbackApps)
+                        .filterNot { it.id in pickedAllIds }
+                        .distinctBy { it.id }
+                    pickedFrequent + pickedRecent + remainder
+                }
+                val bodyState = remember(state, pinned, dynamicFill) {
+                    state.copy(
+                        sections = listOf(
+                            ResultSection("Ancladas", pinned),
+                            ResultSection("Frecuentes y Recientes", dynamicFill)
+                        )
+                    )
+                }
 
                 PanelSection(
                     "Favoritos",
                     if (wrapHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
                 ) {
                     SearchBody(
-                        state = state.copy(
-                            sections = listOf(
-                                ResultSection("Ancladas", pinned),
-                                ResultSection("Frecuentes y Recientes", dynamicFill)
-                            )
-                        ),
+                        state = bodyState,
                         onItemClick = onItemClick, onCallContact = onCallContact,
                         onOpenFloating = onOpenFloating, onItemLongClick = onItemLongClick,
                         onItemLongClickAtSlot = onItemLongClickAtSlot,
@@ -2605,7 +2662,7 @@ private fun QuickSettingsPage(
         horizontalArrangement = Arrangement.spacedBy(spacingDp.dp),
         verticalArrangement = Arrangement.spacedBy((spacingDp + 4).dp)
     ) {
-        items(orderedSettings, key = { it.id }) { item ->
+        items(orderedSettings, key = { it.id }, contentType = { "quick_setting_tile" }) { item ->
             QuickSettingTile(
                 item = item,
                 showLabel = showLabels,
@@ -2768,7 +2825,7 @@ private fun ContactsPage(
                     state = listState,
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    items(filtered, key = { it.id }) { contact ->
+                    items(filtered, key = { it.id }, contentType = { "contact_list_row" }) { contact ->
                         ContactListRow(
                             contact = contact,
                             pinned = contact.id in state.pinnedIds,
@@ -2780,8 +2837,10 @@ private fun ContactsPage(
                         )
                     }
                 }
-                val letters = filtered.mapNotNull { it.title.trim().firstOrNull()?.uppercaseChar() }
-                    .filter { it.isLetter() }.distinct()
+                val letters = remember(filtered) {
+                    filtered.mapNotNull { it.title.trim().firstOrNull()?.uppercaseChar() }
+                        .filter { it.isLetter() }.distinct()
+                }
                 AlphabetRail(letters) { letter ->
                     val index = filtered.indexOfFirst { it.title.trim().firstOrNull()?.uppercaseChar() == letter }
                     if (index >= 0) scope.launch { listState.scrollToItem(index) }
@@ -2916,7 +2975,7 @@ private fun AllAppsPage(
                     horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom)
                 ) {
-                    items(apps, key = { it.id }) { app ->
+                    items(apps, key = { it.id }, contentType = { "app_grid_tile" }) { app ->
                         AppGridTile(
                             app = app,
                             onClick = { onItemClick(app) },
@@ -3081,11 +3140,18 @@ private fun PanelAddDialogs(
     onPinItem: (SearchItem) -> Unit,
     onAddPinned: (String, String) -> Unit
 ) {
-    val apps = state.allItems.filter { it.type == ItemType.APP }
-    val contacts = state.allItems.filter {
-        it.type == ItemType.CONTACT && !it.id.startsWith("custom:")
+    if (kind == null) return
+    val apps = remember(state.allItems) {
+        state.allItems.filter { it.type == ItemType.APP }
     }
-    val settings = state.allItems.filter { it.type == ItemType.SETTING }
+    val contacts = remember(state.allItems) {
+        state.allItems.filter {
+            it.type == ItemType.CONTACT && !it.id.startsWith("custom:")
+        }
+    }
+    val settings = remember(state.allItems) {
+        state.allItems.filter { it.type == ItemType.SETTING }
+    }
 
     when (kind) {
         PanelAddKind.MENU -> AlertDialog(
@@ -3165,6 +3231,12 @@ private fun PanelItemPicker(
     onSelected: (SearchItem) -> Unit
 ) {
     var filter by remember { mutableStateOf("") }
+    val filteredItems = remember(items, filter) {
+        if (filter.isBlank()) items else items.filter {
+            it.title.contains(filter, ignoreCase = true) ||
+                it.subtitle.contains(filter, ignoreCase = true)
+        }
+    }
     AlertDialog(
         onDismissRequest = { onKindChange(null) },
         title = { Text(title) },
@@ -3177,10 +3249,7 @@ private fun PanelItemPicker(
                     singleLine = true
                 )
                 LazyColumn(Modifier.height(320.dp)) {
-                    items(items.filter {
-                        it.title.contains(filter, ignoreCase = true) ||
-                            it.subtitle.contains(filter, ignoreCase = true)
-                    }, key = { it.id }) { item ->
+                    items(filteredItems, key = { it.id }, contentType = { "picker_item" }) { item ->
                         TextButton(
                             onClick = { onSelected(item) },
                             modifier = Modifier.fillMaxWidth()

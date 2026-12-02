@@ -7,8 +7,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -53,18 +54,17 @@ internal fun PanelSurface(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val context = LocalContext.current
-    @Suppress("UNUSED_VARIABLE")
     val revision = Prefs.themeRevision
-    val style = styleOverride ?: Prefs.panelStyle(context)
-    val light = lightOverride ?: Prefs.panelLightBackground(context)
-    val spec = style.visualSpec(context, light = light)
-    val userOpacity = Prefs.panelOpacity(context)
+    val style = remember(revision, styleOverride) { styleOverride ?: Prefs.panelStyle(context) }
+    val light = remember(revision, lightOverride) { lightOverride ?: Prefs.panelLightBackground(context) }
+    val spec = remember(revision, style, light) { style.visualSpec(context, light = light) }
+    val userOpacity = remember(revision) { Prefs.panelOpacity(context) }
     val effectiveAlpha = if (style == PanelStyle.LIQUID_GLASS) {
         (spec.panelAlpha * (userOpacity / 0.88f)).coerceIn(0.08f, 0.92f)
     } else {
         userOpacity.coerceIn(0.15f, 1.0f)
     }
-    val shape = RoundedCornerShape(28.dp)
+    val shape = remember { RoundedCornerShape(28.dp) }
     val isTranslucent = effectiveAlpha < 0.92f || (light && userOpacity < 0.98f)
     val elevation = if (isTranslucent) {
         0.dp
@@ -86,13 +86,11 @@ internal fun PanelSurface(
         tonalElevation = 0.dp,
         shadowElevation = elevation
     ) {
-        val specularModifier = if (style == PanelStyle.LIQUID_GLASS) {
-            Modifier.drawWithContent {
-                drawContent()
-                val minSide = size.minDimension.coerceAtLeast(1f)
-                // Reflejo especular superior izquierdo + destello sutil inferior derecho
-                drawRect(
-                    brush = Brush.radialGradient(
+        val specularModifier = remember(style, specularScale) {
+            if (style == PanelStyle.LIQUID_GLASS) {
+                Modifier.drawWithCache {
+                    val minSide = size.minDimension.coerceAtLeast(1f)
+                    val topLeftGlow = Brush.radialGradient(
                         colors = listOf(
                             Color.White.copy(alpha = 0.30f * specularScale),
                             Color(0xFF9BE7FF).copy(alpha = 0.10f * specularScale),
@@ -101,9 +99,7 @@ internal fun PanelSurface(
                         center = Offset(size.width * 0.14f, size.height * 0.06f),
                         radius = minSide * 0.85f
                     )
-                )
-                drawRect(
-                    brush = Brush.linearGradient(
+                    val topSheen = Brush.linearGradient(
                         colors = listOf(
                             Color.White.copy(alpha = 0.28f * specularScale),
                             Color.Transparent
@@ -111,9 +107,7 @@ internal fun PanelSurface(
                         start = Offset(0f, 0f),
                         end = Offset(0f, (size.height * 0.22f).coerceAtLeast(1f))
                     )
-                )
-                drawRect(
-                    brush = Brush.radialGradient(
+                    val bottomRightGlow = Brush.radialGradient(
                         colors = listOf(
                             Color(0xFFD9B8FF).copy(alpha = 0.14f * specularScale),
                             Color.White.copy(alpha = 0.12f * specularScale),
@@ -122,10 +116,17 @@ internal fun PanelSurface(
                         center = Offset(size.width * 0.88f, size.height * 0.94f),
                         radius = minSide * 0.55f
                     )
-                )
+                    onDrawWithContent {
+                        drawContent()
+                        // Reflejo especular superior izquierdo + destello sutil inferior derecho
+                        drawRect(brush = topLeftGlow)
+                        drawRect(brush = topSheen)
+                        drawRect(brush = bottomRightGlow)
+                    }
+                }
+            } else {
+                Modifier
             }
-        } else {
-            Modifier
         }
 
         Column(

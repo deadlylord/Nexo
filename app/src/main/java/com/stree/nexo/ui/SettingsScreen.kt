@@ -103,6 +103,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -3472,6 +3473,9 @@ private fun TouchAreaVisualizer(
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val touchAreaColor = Color(0xFF38BDF8)
     val insetColor = Color(0xFFFBBF24)
+    val currentPositionFraction by rememberUpdatedState(positionFraction)
+    val currentOnDragPosition by rememberUpdatedState(onDragPosition)
+    val currentOnDragFinished by rememberUpdatedState(onDragFinished)
 
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -3506,13 +3510,16 @@ private fun TouchAreaVisualizer(
                             .weight(1f)
                             .fillMaxWidth()
                             .pointerInput(Unit) {
+                                var dragPosition = 0f
                                 detectVerticalDragGestures(
+                                    onDragStart = { dragPosition = currentPositionFraction },
                                     onVerticalDrag = { change, dragAmount ->
                                         change.consume()
                                         val delta = (dragAmount / (size.height * 0.38f))
-                                        onDragPosition(positionFraction + delta)
+                                        dragPosition = (dragPosition + delta).coerceIn(-1f, 1f)
+                                        currentOnDragPosition(dragPosition)
                                     },
-                                    onDragEnd = onDragFinished
+                                    onDragEnd = { currentOnDragFinished() }
                                 )
                             }
                     ) {

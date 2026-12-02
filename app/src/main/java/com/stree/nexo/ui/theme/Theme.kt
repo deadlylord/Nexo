@@ -45,14 +45,17 @@ data class ThemeVisualSpec(
     val swatchColors: List<Color>,
     val actionIconColors: List<Color> = listOf(primary, secondary, tertiary)
 ) {
-    val borderBrush: Brush
-        get() = Brush.linearGradient(borderColors)
+    val borderBrush: Brush by lazy(LazyThreadSafetyMode.NONE) {
+        Brush.linearGradient(borderColors)
+    }
 
-    val sheenBrush: Brush
-        get() = Brush.linearGradient(sheenColors)
+    val sheenBrush: Brush by lazy(LazyThreadSafetyMode.NONE) {
+        Brush.linearGradient(sheenColors)
+    }
 
-    val actionIconBrush: Brush
-        get() = Brush.linearGradient(actionIconColors)
+    val actionIconBrush: Brush by lazy(LazyThreadSafetyMode.NONE) {
+        Brush.linearGradient(actionIconColors)
+    }
 }
 
 fun PanelStyle.visualSpec(context: Context, light: Boolean = false): ThemeVisualSpec {
@@ -764,19 +767,22 @@ fun NexoTheme(
     val panelsOnly = remember(revision) { Prefs.themePanelsOnly(context) }
     val style = rememberStyle(context, revision)
     val lightPref = remember(revision) { Prefs.panelLightBackground(context) }
+    val customLight = remember(revision) { Prefs.customThemeLight(context) }
     val dynamic = remember(revision) { Prefs.appDynamicColor(context) }
 
-    val colorScheme = when {
-        dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (lightPref) dynamicLightColorScheme(context) else dynamicDarkColorScheme(context)
-        }
-        panelsOnly -> {
-            PanelStyle.NEXO.visualSpec(context, light = lightPref).toColorScheme(light = lightPref)
-        }
-        else -> {
-            val effectiveLight = if (style == PanelStyle.CUSTOM) Prefs.customThemeLight(context) else lightPref
-            val useLight = effectiveLight && style != PanelStyle.GLASS
-            style.visualSpec(context, light = lightPref).toColorScheme(light = useLight)
+    val colorScheme = remember(revision, panelsOnly, style, lightPref, customLight, dynamic) {
+        when {
+            dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                if (lightPref) dynamicLightColorScheme(context) else dynamicDarkColorScheme(context)
+            }
+            panelsOnly -> {
+                PanelStyle.NEXO.visualSpec(context, light = lightPref).toColorScheme(light = lightPref)
+            }
+            else -> {
+                val effectiveLight = if (style == PanelStyle.CUSTOM) customLight else lightPref
+                val useLight = effectiveLight && style != PanelStyle.GLASS
+                style.visualSpec(context, light = lightPref).toColorScheme(light = useLight)
+            }
         }
     }
 
@@ -786,8 +792,8 @@ fun NexoTheme(
 }
 
 @Composable
-private fun rememberStyle(context: android.content.Context, revision: Int): PanelStyle =
-    Prefs.panelStyle(context)
+private fun rememberStyle(context: Context, revision: Int): PanelStyle =
+    remember(revision) { Prefs.panelStyle(context) }
 
 @Composable
 fun PanelTheme(
@@ -796,13 +802,14 @@ fun PanelTheme(
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    @Suppress("UNUSED_VARIABLE")
     val revision = Prefs.themeRevision
-    val light = lightOverride ?: Prefs.panelLightBackground(context)
-    val effectiveLight = if (style == PanelStyle.CUSTOM) Prefs.customThemeLight(context) else light
-    val useLight = effectiveLight && style != PanelStyle.GLASS
-    val spec = style.visualSpec(context, light = light)
-    val scheme = spec.toColorScheme(light = useLight)
+    val light = remember(revision, lightOverride) { lightOverride ?: Prefs.panelLightBackground(context) }
+    val customLight = remember(revision) { Prefs.customThemeLight(context) }
+    val scheme = remember(revision, style, light, customLight) {
+        val effectiveLight = if (style == PanelStyle.CUSTOM) customLight else light
+        val useLight = effectiveLight && style != PanelStyle.GLASS
+        style.visualSpec(context, light = light).toColorScheme(light = useLight)
+    }
     MaterialTheme(colorScheme = scheme) {
         CompositionLocalProvider(LocalContentColor provides scheme.onSurface, content = content)
     }

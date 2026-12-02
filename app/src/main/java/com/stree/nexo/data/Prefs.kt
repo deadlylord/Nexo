@@ -6,12 +6,149 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Collections
+
+internal class RawStringCache<T>(private val parser: (String) -> T) {
+    @Volatile
+    private var entry: Pair<String, T>? = null
+
+    fun get(raw: String): T {
+        val cached = entry
+        if (cached != null && cached.first == raw) {
+            return cached.second
+        }
+        val parsed = parser(raw)
+        entry = raw to parsed
+        return parsed
+    }
+
+    fun invalidate() {
+        entry = null
+    }
+}
 
 object Prefs {
     private const val FILE = "nexo_prefs"
 
     var themeRevision by mutableIntStateOf(0)
         private set
+
+    private data class PinnedOrderEntry(
+        val raw: String,
+        val pinned: Set<String>,
+        val result: List<String>
+    )
+
+    private data class PinnedSlotsEntry(
+        val raw: String,
+        val order: List<String>,
+        val result: Map<String, Int>
+    )
+
+    private val panelPageOrderCache = RawStringCache<List<PanelPage>> { raw ->
+        val saved = runCatching {
+            val array = JSONArray(raw)
+            (0 until array.length()).mapNotNull { index ->
+                runCatching { PanelPage.valueOf(array.getString(index)) }.getOrNull()
+            }.distinct()
+        }.getOrDefault(emptyList())
+        Collections.unmodifiableList(saved + PanelPage.entries.filterNot { it in saved })
+    }
+
+    private val pinnedOrderSavedCache = RawStringCache<List<String>> { raw ->
+        runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    @Volatile
+    private var pinnedOrderResultCache: PinnedOrderEntry? = null
+
+    @Volatile
+    private var pinnedSlotsCache: PinnedSlotsEntry? = null
+
+    private val pinnedPlaylistsCache = RawStringCache<List<PinnedPlaylist>> { raw ->
+        val list = runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val title = obj.optString("title").trim()
+                    val url = obj.optString("url").trim()
+                    val artPath = obj.optString("artPath").trim().takeIf { it.isNotEmpty() }
+                    if (id.isNotEmpty() && url.isNotEmpty()) {
+                        add(PinnedPlaylist(id = id, title = title.ifBlank { "Playlist" }, url = url, artPath = artPath))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        Collections.unmodifiableList(list)
+    }
+
+    private val recentArtistMixesCache = RawStringCache<List<RecentArtistMix>> { raw ->
+        val list = runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val artist = obj.optString("artist").trim()
+                    val title = obj.optString("title").trim()
+                    val packageName = obj.optString("packageName").trim()
+                    val artPath = obj.optString("artPath").trim().takeIf { it.isNotEmpty() }
+                    if (id.isNotEmpty() && artist.isNotEmpty()) {
+                        add(
+                            RecentArtistMix(
+                                id = id,
+                                artist = artist,
+                                title = title.ifBlank { artist },
+                                packageName = packageName,
+                                artPath = artPath
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+        Collections.unmodifiableList(list)
+    }
+
+    private val soundProfilesCache = RawStringCache<List<SoundProfile>> { raw ->
+        val list = runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    if (id.isEmpty() || name.isEmpty()) continue
+                    val ringerMode = when (obj.optString("ringerMode").uppercase()) {
+                        "SILENT" -> android.media.AudioManager.RINGER_MODE_SILENT
+                        "VIBRATE" -> android.media.AudioManager.RINGER_MODE_VIBRATE
+                        "NORMAL" -> android.media.AudioManager.RINGER_MODE_NORMAL
+                        else -> obj.optInt("ringerMode", android.media.AudioManager.RINGER_MODE_NORMAL)
+                    }
+                    add(
+                        SoundProfile(
+                            id = id,
+                            name = name,
+                            ringerMode = ringerMode,
+                            musicVol = obj.optInt("musicVol", 0).coerceAtLeast(0),
+                            ringVol = obj.optInt("ringVol", 0).coerceAtLeast(0),
+                            alarmVol = obj.optInt("alarmVol", 0).coerceAtLeast(0)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+        Collections.unmodifiableList(list)
+    }
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -120,19 +257,15 @@ object Prefs {
     }
 
     fun panelPageOrder(context: Context): List<PanelPage> {
-        val saved = runCatching {
-            val array = JSONArray(prefs(context).getString("panel_page_order", "[]"))
-            (0 until array.length()).mapNotNull { index ->
-                runCatching { PanelPage.valueOf(array.getString(index)) }.getOrNull()
-            }.distinct()
-        }.getOrDefault(emptyList())
-        return saved + PanelPage.entries.filterNot { it in saved }
+        val raw = prefs(context).getString("panel_page_order", "[]") ?: "[]"
+        return panelPageOrderCache.get(raw)
     }
 
     fun setPanelPageOrder(context: Context, pages: List<PanelPage>) {
         val order = pages.distinct() + PanelPage.entries.filterNot { it in pages }
         prefs(context).edit()
             .putString("panel_page_order", JSONArray(order.map { it.name }).toString()).apply()
+        panelPageOrderCache.invalidate()
     }
 
     fun hiddenPanelPages(context: Context): Set<String> =
@@ -562,8 +695,12 @@ object Prefs {
 
     fun pinnedSlots(context: Context): Map<String, Int> {
         val order = pinnedOrder(context)
-        val saved = runCatching { JSONObject(prefs(context).getString("pinned_slots", "{}").orEmpty()) }
-            .getOrDefault(JSONObject())
+        val raw = prefs(context).getString("pinned_slots", "{}").orEmpty()
+        val cached = pinnedSlotsCache
+        if (cached != null && cached.raw == raw && (cached.order === order || cached.order == order)) {
+            return cached.result
+        }
+        val saved = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
         val slots = linkedMapOf<String, Int>()
         order.forEach { id ->
             val position = saved.optInt(id, -1)
@@ -572,7 +709,9 @@ object Prefs {
         order.filterNot { it in slots }.forEach { id ->
             slots[id] = (0..maxOf(199, order.size)).first { it !in slots.values }
         }
-        return slots
+        val unmodifiable = Collections.unmodifiableMap(slots)
+        pinnedSlotsCache = PinnedSlotsEntry(raw = raw, order = order, result = unmodifiable)
+        return unmodifiable
     }
 
     fun setPinnedSlot(context: Context, id: String, slot: Int) {
@@ -586,25 +725,33 @@ object Prefs {
             .putString("pinned_slots", JSONObject(slots as Map<*, *>).toString())
             .putString("pinned_order", JSONArray(slots.entries.sortedBy { it.value }.map { it.key }).toString())
             .apply()
+        pinnedOrderSavedCache.invalidate()
+        pinnedOrderResultCache = null
+        pinnedSlotsCache = null
     }
 
     fun pinnedOrder(context: Context): List<String> {
         val pinned = pinnedIds(context)
-        val saved = runCatching {
-            val array = JSONArray(prefs(context).getString("pinned_order", "[]"))
-            buildList {
-                for (index in 0 until array.length()) {
-                    array.optString(index).takeIf { it.isNotBlank() }?.let(::add)
-                }
-            }
-        }.getOrDefault(emptyList())
-        return saved.filter { it in pinned }.distinct() + pinned.filterNot { it in saved }
+        val raw = prefs(context).getString("pinned_order", "[]").orEmpty()
+        val cached = pinnedOrderResultCache
+        if (cached != null && cached.raw == raw && cached.pinned == pinned) {
+            return cached.result
+        }
+        val saved = pinnedOrderSavedCache.get(raw)
+        val ordered = Collections.unmodifiableList(
+            saved.filter { it in pinned }.distinct() + pinned.filterNot { it in saved }
+        )
+        pinnedOrderResultCache = PinnedOrderEntry(raw = raw, pinned = pinned, result = ordered)
+        return ordered
     }
 
     fun setPinnedOrder(context: Context, ids: List<String>) {
         val pinned = pinnedIds(context)
         val ordered = ids.filter { it in pinned }.distinct() + pinned.filterNot { it in ids }
         prefs(context).edit().putString("pinned_order", JSONArray(ordered).toString()).apply()
+        pinnedOrderSavedCache.invalidate()
+        pinnedOrderResultCache = null
+        pinnedSlotsCache = null
     }
 
     fun contactWhatsAppLink(context: Context, id: String): String? =
@@ -623,6 +770,9 @@ object Prefs {
             .putString("pinned_order", JSONArray(newOrder).toString())
             .putString("pinned_slots", JSONObject(slots as Map<*, *>).toString())
             .apply()
+        pinnedOrderSavedCache.invalidate()
+        pinnedOrderResultCache = null
+        pinnedSlotsCache = null
     }
 
     fun autoOpenOnUnlock(context: Context): Boolean =
@@ -667,22 +817,10 @@ object Prefs {
         prefs(context).edit().putBoolean("dynamic_island_show_playlists", enabled).apply()
     }
 
-    fun pinnedPlaylists(context: Context): List<PinnedPlaylist> = runCatching {
+    fun pinnedPlaylists(context: Context): List<PinnedPlaylist> {
         val raw = prefs(context).getString("pinned_playlists", "[]").orEmpty()
-        val array = JSONArray(raw)
-        buildList {
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
-                val title = obj.optString("title").trim()
-                val url = obj.optString("url").trim()
-                val artPath = obj.optString("artPath").trim().takeIf { it.isNotEmpty() }
-                if (id.isNotEmpty() && url.isNotEmpty()) {
-                    add(PinnedPlaylist(id = id, title = title.ifBlank { "Playlist" }, url = url, artPath = artPath))
-                }
-            }
-        }
-    }.getOrDefault(emptyList())
+        return pinnedPlaylistsCache.get(raw)
+    }
 
     fun savePinnedPlaylists(context: Context, playlists: List<PinnedPlaylist>) {
         val array = JSONArray()
@@ -697,6 +835,7 @@ object Prefs {
             )
         }
         prefs(context).edit().putString("pinned_playlists", array.toString()).apply()
+        pinnedPlaylistsCache.invalidate()
     }
 
     fun addPinnedPlaylist(context: Context, playlist: PinnedPlaylist): List<PinnedPlaylist> {
@@ -735,31 +874,10 @@ object Prefs {
         prefs(context).edit().putBoolean("dynamic_island_lyrics_enabled", enabled).apply()
     }
 
-    fun recentArtistMixes(context: Context): List<RecentArtistMix> = runCatching {
+    fun recentArtistMixes(context: Context): List<RecentArtistMix> {
         val raw = prefs(context).getString("recent_artist_mixes", "[]").orEmpty()
-        val array = JSONArray(raw)
-        buildList {
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
-                val artist = obj.optString("artist").trim()
-                val title = obj.optString("title").trim()
-                val packageName = obj.optString("packageName").trim()
-                val artPath = obj.optString("artPath").trim().takeIf { it.isNotEmpty() }
-                if (id.isNotEmpty() && artist.isNotEmpty()) {
-                    add(
-                        RecentArtistMix(
-                            id = id,
-                            artist = artist,
-                            title = title.ifBlank { artist },
-                            packageName = packageName,
-                            artPath = artPath
-                        )
-                    )
-                }
-            }
-        }
-    }.getOrDefault(emptyList())
+        return recentArtistMixesCache.get(raw)
+    }
 
     fun recordRecentArtistMix(context: Context, mix: RecentArtistMix) {
         if (mix.artist.isBlank()) return
@@ -780,36 +898,13 @@ object Prefs {
             )
         }
         prefs(context).edit().putString("recent_artist_mixes", array.toString()).apply()
+        recentArtistMixesCache.invalidate()
     }
 
-    fun soundProfiles(context: Context): List<SoundProfile> = runCatching {
+    fun soundProfiles(context: Context): List<SoundProfile> {
         val raw = prefs(context).getString("sound_profiles", "[]").orEmpty()
-        val array = JSONArray(raw)
-        buildList {
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
-                val name = obj.optString("name").trim()
-                if (id.isEmpty() || name.isEmpty()) continue
-                val ringerMode = when (obj.optString("ringerMode").uppercase()) {
-                    "SILENT" -> android.media.AudioManager.RINGER_MODE_SILENT
-                    "VIBRATE" -> android.media.AudioManager.RINGER_MODE_VIBRATE
-                    "NORMAL" -> android.media.AudioManager.RINGER_MODE_NORMAL
-                    else -> obj.optInt("ringerMode", android.media.AudioManager.RINGER_MODE_NORMAL)
-                }
-                add(
-                    SoundProfile(
-                        id = id,
-                        name = name,
-                        ringerMode = ringerMode,
-                        musicVol = obj.optInt("musicVol", 0).coerceAtLeast(0),
-                        ringVol = obj.optInt("ringVol", 0).coerceAtLeast(0),
-                        alarmVol = obj.optInt("alarmVol", 0).coerceAtLeast(0)
-                    )
-                )
-            }
-        }
-    }.getOrDefault(emptyList())
+        return soundProfilesCache.get(raw)
+    }
 
     fun saveSoundProfile(context: Context, profile: SoundProfile): List<SoundProfile> {
         val cleanName = profile.name.trim()
@@ -849,6 +944,7 @@ object Prefs {
             )
         }
         prefs(context).edit().putString("sound_profiles", array.toString()).apply()
+        soundProfilesCache.invalidate()
     }
 }
 

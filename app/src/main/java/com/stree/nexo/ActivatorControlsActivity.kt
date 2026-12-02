@@ -57,7 +57,6 @@ import com.stree.nexo.ui.disableSystemTransitions
 import com.stree.nexo.ui.finishNoSystemAnimation
 import com.stree.nexo.ui.gradientTint
 import com.stree.nexo.ui.panelCardTransition
-import com.stree.nexo.ui.theme.NexoTheme
 import com.stree.nexo.ui.theme.PanelTheme
 import com.stree.nexo.ui.theme.visualSpec
 import kotlinx.coroutines.delay
@@ -85,13 +84,13 @@ class ActivatorControlsActivity : ComponentActivity() {
         val mode = intent.getStringExtra("control") ?: "actions"
         val side = Prefs.panelSide(this)
         setContent {
-            NexoTheme(darkTheme = true) {
-                val style = remember(Prefs.themeRevision) { Prefs.panelStyle(this) }
-                val light = remember(Prefs.themeRevision) { Prefs.panelLightBackground(this) }
-                val themeSpec = remember(style, light, Prefs.themeRevision) { style.visualSpec(this, light = light) }
-                val iconBrush = remember(themeSpec) { themeSpec.actionIconBrush }
+            val revision = Prefs.themeRevision
+            val style = remember(revision) { Prefs.panelStyle(this) }
+            val light = remember(revision) { Prefs.panelLightBackground(this) }
+            val themeSpec = remember(style, light, revision) { style.visualSpec(this, light = light) }
+            val iconBrush = remember(themeSpec) { themeSpec.actionIconBrush }
 
-                PanelTheme(style) {
+            PanelTheme(style) {
                     val modes = remember(mode) {
                         if (mode == "lastapp") listOf("lastapp") else listOf("display_audio", "actions")
                     }
@@ -344,7 +343,6 @@ class ActivatorControlsActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }

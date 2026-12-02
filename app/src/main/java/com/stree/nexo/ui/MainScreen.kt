@@ -18,14 +18,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddToHomeScreen
@@ -97,7 +94,7 @@ fun MainScreen(
     val context = LocalContext.current
     var tab by rememberSaveable { mutableStateOf(MainTab.SEARCH) }
     var settingsSection by remember { mutableStateOf(SettingsSectionFilter.OVERVIEW) }
-    var spotlightMode by remember { mutableStateOf(true) }
+    var spotlightMode by rememberSaveable { mutableStateOf(true) }
 
     LaunchedEffect(spotlightRequest) {
         if (spotlightRequest > 0) {
@@ -292,7 +289,6 @@ fun MainScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(padding)
-                                .windowInsetsPadding(WindowInsets.statusBars)
                         )
                     } else {
                         SearchContent(
@@ -305,8 +301,7 @@ fun MainScreen(
                             onAddShortcut = onAddShortcut,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(padding)
-                                .windowInsetsPadding(WindowInsets.statusBars),
+                                .padding(padding),
                             header = searchHeader
                         )
                     }
@@ -326,7 +321,6 @@ fun MainScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(padding)
-                            .windowInsetsPadding(WindowInsets.statusBars)
                     )
                 }
 
@@ -349,7 +343,6 @@ fun MainScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(padding)
-                            .windowInsetsPadding(WindowInsets.statusBars)
                     )
                 }
             }
