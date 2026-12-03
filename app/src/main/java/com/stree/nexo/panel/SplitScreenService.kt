@@ -40,6 +40,9 @@ class SplitScreenService : AccessibilityService() {
         inspectFloatingWindows(pkg)
     }
     private var lastForegroundPackage: String? = null
+    private var lastBackgroundAppPackage: String? = null
+    private var lastCaptionAction: FreeformCaptionAction = FreeformCaptionAction.NONE
+    private var lastCaptionActionMs: Long = 0L
     private var pendingFirstPackage: String? = null
     private var pendingSecondPackage: String? = null
     private var secondIntent: Intent? = null
@@ -49,6 +52,7 @@ class SplitScreenService : AccessibilityService() {
     private var settleRunnable: Runnable? = null
     private var secondRunnable: Runnable? = null
     private var recentsSplitRunnable: Runnable? = null
+    private var restoreBehindRunnable: Runnable? = null
     private var busy = false
 
     override fun onServiceConnected() {
@@ -60,6 +64,10 @@ class SplitScreenService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            handlePotentialCaptionClick(event)
+            return
+        }
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             val text = event.text.joinToString(" ").lowercase()
             when {
@@ -79,6 +87,11 @@ class SplitScreenService : AccessibilityService() {
         ) {
             lastForegroundPackage = eventPkg
             LastAppNavigator.recordForegroundPackage(applicationContext, eventPkg)
+            val isFloatingTracked = com.stree.nexo.floating.FloatingWindowRegistry.entries.value
+                .any { !it.minimized && it.packageName == eventPkg }
+            if (!isFloatingTracked && eventPkg != packageName && !isHomeLauncherPackage(eventPkg)) {
+                lastBackgroundAppPackage = eventPkg
+            }
         }
         // Solo se usa el nombre del paquete y la geometría de ventana (bounds), sin leer contenido.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
@@ -101,6 +114,43 @@ class SplitScreenService : AccessibilityService() {
         }
         settleRunnable = settle
         handler.postDelayed(settle, SETTLE_DELAY_MS)
+    }
+
+    private fun handlePotentialCaptionClick(event: AccessibilityEvent) {
+        val activeEntries = com.stree.nexo.floating.FloatingWindowRegistry.entries.value
+            .filter { !it.minimized }
+        if (activeEntries.isEmpty()) return
+
+        val pkg = event.packageName?.toString().orEmpty()
+        val isCaptionOwner = pkg == "com.android.systemui" ||
+            pkg == "android" ||
+            pkg.contains("launcher", ignoreCase = true) ||
+            activeEntries.any { it.packageName == pkg }
+        if (!isCaptionOwner) return
+
+        val source = runCatching { event.source }.getOrNull()
+        val resId = runCatching { source?.viewIdResourceName }.getOrNull()
+        val text = buildString {
+            append(event.text.joinToString(" "))
+            val srcText = runCatching { source?.text?.toString() }.getOrNull()
+            if (!srcText.isNullOrBlank()) {
+                append(' ')
+                append(srcText)
+            }
+        }
+        val desc = buildString {
+            event.contentDescription?.toString()?.let { append(it) }
+            val srcDesc = runCatching { source?.contentDescription?.toString() }.getOrNull()
+            if (!srcDesc.isNullOrBlank()) {
+                append(' ')
+                append(srcDesc)
+            }
+        }
+        val action = classifyFreeformCaptionAction(resId, text, desc)
+        if (action != FreeformCaptionAction.NONE) {
+            lastCaptionAction = action
+            lastCaptionActionMs = System.currentTimeMillis()
+        }
     }
 
     private data class ObservedAppWindow(
@@ -261,9 +311,10 @@ class SplitScreenService : AccessibilityService() {
     }
 
     /**
-     * Cuando una ventana flotante desaparece de pantalla (cerrada con ✕ nativa o maximizada),
-     * se elimina del registro en lugar de convertirla automáticamente en burbuja minimizada.
-     * Minimizar queda reservado exclusivamente a acciones explícitas del usuario.
+     * Cuando una ventana flotante desaparece de pantalla:
+     * - Si el usuario acaba de tocar el botón Minimizar del menú nativo de la ventana,
+     *   la convierte en burbuja de Nexo (`markMinimized`).
+     * - Si la cerró con ✕ o la maximizó, la elimina del registro (`remove`).
      */
     private fun scheduleCloseConfirmation(pkg: String) {
         if (pkg in pendingMinimizeChecks) return
@@ -285,10 +336,125 @@ class SplitScreenService : AccessibilityService() {
 
             observedOpenPkgs.remove(pkg)
             observedWindowIds.remove(pkg)
-            com.stree.nexo.floating.FloatingWindowRegistry.remove(applicationContext, pkg)
+
+            val recentMinimize = lastCaptionAction == FreeformCaptionAction.MINIMIZE &&
+                (System.currentTimeMillis() - lastCaptionActionMs) <= CAPTION_ACTION_WINDOW_MS
+            lastCaptionAction = FreeformCaptionAction.NONE
+
+            if (recentMinimize) {
+                com.stree.nexo.floating.FloatingWindowRegistry.markMinimized(applicationContext, pkg)
+            } else {
+                com.stree.nexo.floating.FloatingWindowRegistry.remove(applicationContext, pkg)
+            }
         }
         pendingMinimizeChecks[pkg] = check
         floatingWindowHandler.postDelayed(check, 260L)
+    }
+
+    private fun isHomeLauncherPackage(pkg: String): Boolean {
+        if (pkg.isBlank()) return false
+        val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolved = runCatching {
+            packageManager.resolveActivity(homeIntent, 0)?.activityInfo?.packageName
+        }.getOrNull()
+        return pkg == resolved ||
+            pkg.contains("launcher", ignoreCase = true) ||
+            pkg == "com.android.launcher" ||
+            pkg == "com.android.launcher3"
+    }
+
+    private fun findFullscreenPackageBehind(excludingPackage: String): String? {
+        val allWindows = runCatching { windows }.getOrNull().orEmpty()
+        val dm = resources.displayMetrics
+        val rect = Rect()
+        val activeFloatingPkgs = com.stree.nexo.floating.FloatingWindowRegistry.entries.value
+            .asSequence()
+            .filter { !it.minimized }
+            .map { it.packageName }
+            .toSet()
+
+        var sawNonHomeFullscreen = false
+        for (w in allWindows) {
+            if (w.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            w.getBoundsInScreen(rect)
+            val isFreeform = rect.width() < (dm.widthPixels * 0.96f) || rect.height() < (dm.heightPixels * 0.90f)
+            if (isFreeform) continue
+            val rootPkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
+            if (!rootPkg.isNullOrBlank()) {
+                if (rootPkg == packageName || rootPkg == excludingPackage || rootPkg == "com.android.systemui") continue
+                if (isHomeLauncherPackage(rootPkg)) continue
+                if (rootPkg in activeFloatingPkgs) continue
+                return rootPkg
+            }
+            val title = w.title?.toString().orEmpty()
+            if (title.isNotBlank() && !title.contains("launcher", ignoreCase = true)) {
+                sawNonHomeFullscreen = true
+            }
+        }
+        if (sawNonHomeFullscreen) {
+            val candidate = lastBackgroundAppPackage
+            if (!candidate.isNullOrBlank() &&
+                candidate != excludingPackage &&
+                candidate != packageName &&
+                candidate !in activeFloatingPkgs &&
+                !isHomeLauncherPackage(candidate)
+            ) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun tryClickNativeMinimizeButton(): Boolean {
+        val roots = collectAccessibilityRoots()
+        for (root in roots) {
+            val pkg = runCatching { root.packageName?.toString() }.getOrNull().orEmpty()
+            if (pkg != "com.android.systemui" && pkg != "android" && pkg.isNotBlank()) continue
+            val target = findNodeRecursive(root) { node ->
+                val resId = runCatching { node.viewIdResourceName }.getOrNull()
+                val text = runCatching { node.text?.toString() }.getOrNull()
+                val desc = runCatching { node.contentDescription?.toString() }.getOrNull()
+                classifyFreeformCaptionAction(resId, text, desc) == FreeformCaptionAction.MINIMIZE
+            }
+            if (target != null && clickOrTapNode(target)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun minimizeFloatingWindowInternal(targetPackage: String) {
+        restoreBehindRunnable?.let { handler.removeCallbacks(it) }
+        restoreBehindRunnable = null
+        observedOpenPkgs.remove(targetPackage)
+        observedWindowIds.remove(targetPackage)
+        cancelPendingMinimize(targetPackage)
+
+        // 1. Si el botón nativo de minimizar está accesible, tocarlo preserva intacta la app de atrás.
+        if (tryClickNativeMinimizeButton()) {
+            return
+        }
+
+        // 2. Si hay otra app fullscreen detrás, ocultamos la flotante y devolvemos al frente esa app.
+        val behindPkg = findFullscreenPackageBehind(excludingPackage = targetPackage)
+        val wentHome = runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }.getOrDefault(false)
+        if (!wentHome) {
+            runCatching {
+                startActivity(
+                    Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_HOME)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+        if (!behindPkg.isNullOrBlank()) {
+            val restore = Runnable {
+                restoreBehindRunnable = null
+                ItemLauncher.launchPackageFullscreen(applicationContext, behindPkg)
+            }
+            restoreBehindRunnable = restore
+            handler.postDelayed(restore, RESTORE_BEHIND_APP_DELAY_MS)
+        }
     }
 
     /**
@@ -685,10 +851,12 @@ class SplitScreenService : AccessibilityService() {
         settleRunnable?.let { handler.removeCallbacks(it) }
         secondRunnable?.let { handler.removeCallbacks(it) }
         recentsSplitRunnable?.let { handler.removeCallbacks(it) }
+        restoreBehindRunnable?.let { handler.removeCallbacks(it) }
         fallback = null
         settleRunnable = null
         secondRunnable = null
         recentsSplitRunnable = null
+        restoreBehindRunnable = null
         pendingFirstPackage = null
         pendingSecondPackage = null
         secondIntent = null
@@ -725,6 +893,8 @@ class SplitScreenService : AccessibilityService() {
         private const val FALLBACK_DELAY_MS = 2_500L
         private const val SECOND_DELAY_MS = 750L
         private const val WINDOW_INSPECT_DEBOUNCE_MS = 120L
+        private const val CAPTION_ACTION_WINDOW_MS = 2_500L
+        private const val RESTORE_BEHIND_APP_DELAY_MS = 150L
         private var instance: SplitScreenService? = null
 
         fun isRunning(): Boolean = instance != null
@@ -737,6 +907,12 @@ class SplitScreenService : AccessibilityService() {
 
         fun performHome(): Boolean =
             runCatching { instance?.performGlobalAction(GLOBAL_ACTION_HOME) == true }.getOrDefault(false)
+
+        fun performMinimizeFloatingWindow(targetPackage: String): Boolean {
+            val service = instance ?: return false
+            service.handler.post { service.minimizeFloatingWindowInternal(targetPackage) }
+            return true
+        }
 
         fun performRecents(): Boolean =
             runCatching { instance?.performGlobalAction(GLOBAL_ACTION_RECENTS) == true }.getOrDefault(false)
@@ -832,4 +1008,41 @@ class SplitScreenService : AccessibilityService() {
             return launched
         }
     }
+}
+
+internal enum class FreeformCaptionAction {
+    NONE,
+    MINIMIZE,
+    CLOSE
+}
+
+internal fun classifyFreeformCaptionAction(
+    resourceId: String?,
+    text: String?,
+    contentDescription: String?
+): FreeformCaptionAction {
+    val combined = listOfNotNull(resourceId, text, contentDescription)
+        .joinToString(" ")
+        .lowercase()
+    if (combined.isBlank()) return FreeformCaptionAction.NONE
+
+    val isMinimize = "minimiz" in combined ||
+        "bubble" in combined ||
+        "burbuja" in combined ||
+        "collapse_window" in combined ||
+        "contraer" in combined ||
+        "ocultar ventana" in combined ||
+        "hide_window" in combined
+    if (isMinimize) return FreeformCaptionAction.MINIMIZE
+
+    val isClose = "close_window" in combined ||
+        "freeform_close" in combined ||
+        "btn_close" in combined ||
+        "cerrar" in combined ||
+        combined.trim() == "close" ||
+        "close window" in combined ||
+        "cerrar ventana" in combined
+    if (isClose) return FreeformCaptionAction.CLOSE
+
+    return FreeformCaptionAction.NONE
 }

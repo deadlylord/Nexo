@@ -105,6 +105,18 @@ object FloatingWindowRegistry {
         }
     }
 
+    /**
+     * Minimiza explícitamente una sola app flotante a burbuja preservando la app
+     * fullscreen que estaba abierta detrás siempre que Accesibilidad esté activa.
+     */
+    fun minimizeSingleApp(context: Context, packageName: String) {
+        val appContext = context.applicationContext
+        markMinimized(appContext, packageName)
+        if (!com.stree.nexo.panel.SplitScreenService.performMinimizeFloatingWindow(packageName)) {
+            EdgePanelService.minimizeToBackground(appContext)
+        }
+    }
+
     fun markAllMinimized(context: Context) {
         _entries.update { list -> list.map { it.copy(minimized = true) } }
         EdgePanelService.syncFloatingBubble(context)

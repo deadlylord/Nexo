@@ -534,8 +534,7 @@ class FloatingAppBubbleController(
             }
             active.isNotEmpty() -> {
                 val target = active.first()
-                FloatingWindowRegistry.markMinimized(context, target.packageName)
-                EdgePanelService.minimizeToBackground(context)
+                FloatingWindowRegistry.minimizeSingleApp(context, target.packageName)
             }
         }
     }

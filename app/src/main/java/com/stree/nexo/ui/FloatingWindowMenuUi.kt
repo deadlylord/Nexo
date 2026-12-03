@@ -2,7 +2,6 @@ package com.stree.nexo.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,15 +22,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -41,6 +38,7 @@ import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Splitscreen
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,13 +54,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -77,13 +71,18 @@ import com.stree.nexo.data.ItemType
 import com.stree.nexo.data.Prefs
 import com.stree.nexo.data.SearchItem
 import com.stree.nexo.floating.FloatingAppEntry
-import com.stree.nexo.floating.FloatingDockLayout
 import com.stree.nexo.ui.theme.visualSpec
+
+private enum class MenuPickerTarget {
+    NONE,
+    ADD_FLOATING,
+    SPLIT_FIRST,
+    SPLIT_SECOND
+}
 
 @Composable
 fun FloatingWindowMenuContent(
     entries: List<FloatingAppEntry>,
-    activeLayout: FloatingDockLayout,
     availableApps: List<SearchItem>,
     initialSplitMode: Boolean = false,
     onMinimizeApp: (String) -> Unit,
@@ -93,38 +92,66 @@ fun FloatingWindowMenuContent(
     onSplitScreen: (firstPackage: String, secondPackage: String?) -> Unit,
     onRemoveApp: (String) -> Unit,
     onClearAll: () -> Unit,
-    onMoveSlot: (Int, Int) -> Unit,
-    onAddApp: (String, FloatingDockLayout?, Boolean) -> Unit,
-    onApplyLayout: (FloatingDockLayout) -> Unit,
+    onAddApp: (String) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val style = remember(Prefs.themeRevision) { Prefs.panelStyle(context) }
-    val spec = remember(style) { style.visualSpec(light = false) }
+    val themeRevision = Prefs.themeRevision
+    val style = remember(themeRevision) { Prefs.panelStyle(context) }
+    val spec = remember(style, themeRevision) { style.visualSpec(context, light = false) }
     val shape = RoundedCornerShape(28.dp)
 
     var selectedPkg by remember { mutableStateOf(entries.firstOrNull()?.packageName) }
-    var pickingForSplit by remember { mutableStateOf(initialSplitMode && entries.isNotEmpty()) }
-    var showAppPicker by remember { mutableStateOf(entries.isEmpty() || (initialSplitMode && entries.isNotEmpty())) }
-    var pendingLayout by remember { mutableStateOf<FloatingDockLayout?>(null) }
+    var splitFirstPkg by remember { mutableStateOf(entries.getOrNull(0)?.packageName) }
+    var splitSecondPkg by remember { mutableStateOf(entries.getOrNull(1)?.packageName) }
+    var pickerTarget by remember {
+        mutableStateOf(
+            when {
+                initialSplitMode && entries.isNotEmpty() -> MenuPickerTarget.SPLIT_SECOND
+                initialSplitMode -> MenuPickerTarget.SPLIT_FIRST
+                entries.isEmpty() -> MenuPickerTarget.SPLIT_FIRST
+                else -> MenuPickerTarget.NONE
+            }
+        )
+    }
     var pickerQuery by remember { mutableStateOf("") }
 
     LaunchedEffect(entries) {
         if (selectedPkg == null || entries.none { it.packageName == selectedPkg }) {
             selectedPkg = entries.firstOrNull()?.packageName
         }
+        if (splitFirstPkg == null) {
+            splitFirstPkg = entries.getOrNull(0)?.packageName
+        }
+        if (splitSecondPkg == null) {
+            splitSecondPkg = entries.firstOrNull { it.packageName != splitFirstPkg }?.packageName
+        }
     }
 
     val selectedEntry = entries.firstOrNull { it.packageName == selectedPkg } ?: entries.firstOrNull()
+    val appTitleByPkg = remember(availableApps, entries) {
+        buildMap {
+            availableApps.forEach { app ->
+                val pkg = app.packageName
+                if (!pkg.isNullOrBlank()) put(pkg, app.title)
+            }
+            entries.forEach { putIfAbsent(it.packageName, it.label) }
+        }
+    }
     val trackedPackages = remember(entries) { entries.map { it.packageName }.toSet() }
-    val filteredApps = remember(availableApps, pickerQuery, trackedPackages, pickingForSplit, selectedEntry?.packageName) {
+    val filteredApps = remember(availableApps, pickerQuery, trackedPackages, pickerTarget, splitFirstPkg, splitSecondPkg) {
         val q = pickerQuery.trim()
         availableApps
             .filter { it.type == ItemType.APP && !it.packageName.isNullOrBlank() }
-            .filter {
-                if (pickingForSplit) it.packageName != selectedEntry?.packageName
-                else it.packageName !in trackedPackages
+            .filter { app ->
+                val pkg = app.packageName
+                when (pickerTarget) {
+                    MenuPickerTarget.ADD_FLOATING -> pkg !in trackedPackages
+                    MenuPickerTarget.SPLIT_FIRST -> pkg != splitSecondPkg
+                    MenuPickerTarget.SPLIT_SECOND -> pkg != splitFirstPkg
+                    MenuPickerTarget.NONE -> false
+                }
             }
             .filter { q.isEmpty() || it.title.contains(q, ignoreCase = true) }
             .take(40)
@@ -146,7 +173,7 @@ fun FloatingWindowMenuContent(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Encabezado profesional
+            // 1. Encabezado
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -169,7 +196,7 @@ fun FloatingWindowMenuContent(
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Ventanas flotantes",
+                            text = "Ventanas y división",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = spec.onSurface
@@ -190,7 +217,7 @@ fun FloatingWindowMenuContent(
                         }
                     }
                     Text(
-                        text = "Control rápido y acople multi-ventana",
+                        text = "Burbujas activas y pantalla dividida nativa",
                         style = MaterialTheme.typography.labelSmall,
                         color = spec.onSurfaceVariant
                     )
@@ -238,20 +265,21 @@ fun FloatingWindowMenuContent(
                 }
             }
 
-            // 2. Carrusel de apps en el espacio flotante + botón "+ Añadir app"
+            // 2. Carrusel de burbujas/apps activas o minimizadas + "+ Flotante"
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(entries, key = { _, e -> e.packageName }) { index, entry ->
+                items(
+                    items = entries,
+                    key = { it.packageName },
+                    contentType = { "floating_entry" }
+                ) { entry ->
                     val isSelected = entry.packageName == selectedEntry?.packageName
                     FloatingAppChipCard(
                         entry = entry,
-                        slotNumber = index + 1,
                         selected = isSelected,
-                        canMoveLeft = index > 0,
-                        canMoveRight = index < entries.lastIndex,
                         accent = spec.primary,
                         surfaceColor = spec.surfaceVariant.copy(alpha = if (isSelected) 0.85f else 0.48f),
                         textColor = spec.onSurface,
@@ -259,14 +287,10 @@ fun FloatingWindowMenuContent(
                         onSelect = {
                             Haptics.perform(context)
                             selectedPkg = entry.packageName
-                        },
-                        onMoveLeft = {
-                            Haptics.perform(context)
-                            onMoveSlot(index, index - 1)
-                        },
-                        onMoveRight = {
-                            Haptics.perform(context)
-                            onMoveSlot(index, index + 1)
+                            splitFirstPkg = entry.packageName
+                            if (splitSecondPkg == entry.packageName) {
+                                splitSecondPkg = entries.firstOrNull { it.packageName != entry.packageName }?.packageName
+                            }
                         },
                         onRemove = {
                             Haptics.perform(context)
@@ -274,32 +298,33 @@ fun FloatingWindowMenuContent(
                         }
                     )
                 }
-                item(key = "add_floating_app") {
+                item(key = "add_floating_app", contentType = "add_floating") {
+                    val adding = pickerTarget == MenuPickerTarget.ADD_FLOATING
                     Surface(
                         onClick = {
                             Haptics.perform(context)
-                            pendingLayout = null
-                            showAppPicker = !showAppPicker
+                            pickerQuery = ""
+                            pickerTarget = if (adding) MenuPickerTarget.NONE else MenuPickerTarget.ADD_FLOATING
                         },
                         shape = RoundedCornerShape(16.dp),
-                        color = if (showAppPicker) spec.primary.copy(alpha = 0.24f) else spec.primary.copy(alpha = 0.14f),
+                        color = if (adding) spec.primary.copy(alpha = 0.24f) else spec.primary.copy(alpha = 0.14f),
                         border = BorderStroke(1.dp, spec.primary.copy(alpha = 0.45f))
                     ) {
                         Column(
                             modifier = Modifier
-                                .width(76.dp)
+                                .width(78.dp)
                                 .padding(vertical = 12.dp, horizontal = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Add,
-                                contentDescription = "Añadir app",
+                                contentDescription = "Abrir app flotante",
                                 tint = spec.primary,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                             Text(
-                                text = "Añadir",
+                                text = "Flotante",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = spec.primary,
@@ -310,7 +335,7 @@ fun FloatingWindowMenuContent(
                 }
             }
 
-            // 3. Acciones rápidas profesionales para la ventana seleccionada
+            // 3. Acciones rápidas para la burbuja/ventana seleccionada
             if (selectedEntry != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -338,25 +363,6 @@ fun FloatingWindowMenuContent(
                         onClick = {
                             Haptics.perform(context)
                             onFocusApp(selectedEntry)
-                        }
-                    )
-                    WindowActionPill(
-                        icon = Icons.Filled.Splitscreen,
-                        label = "Dividir",
-                        tint = Color(0xFF38BDF8),
-                        textColor = spec.onSurface,
-                        bgColor = if (pickingForSplit) spec.primary.copy(alpha = 0.24f) else spec.surfaceVariant.copy(alpha = 0.58f),
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            Haptics.perform(context)
-                            val second = entries.firstOrNull { it.packageName != selectedEntry.packageName }
-                            if (second != null) {
-                                onSplitScreen(selectedEntry.packageName, second.packageName)
-                            } else {
-                                pendingLayout = null
-                                pickingForSplit = true
-                                showAppPicker = true
-                            }
                         }
                     )
                     WindowActionPill(
@@ -388,64 +394,175 @@ fun FloatingWindowMenuContent(
 
             HorizontalDivider(thickness = 0.6.dp, color = spec.outlineVariant.copy(alpha = 0.3f))
 
-            // 4. Layouts visuales de acople multi-ventana
+            // 4. Pantalla dividida nativa del sistema (únicamente 2 apps nativas, sin layouts freeform)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Icon(
+                        imageVector = Icons.Filled.Splitscreen,
+                        contentDescription = null,
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "LAYOUTS DE ACOPLE",
+                        text = "PANTALLA DIVIDIDA NATIVA",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.7.sp,
                         color = spec.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        text = if (entries.size > 1) "Usa ← → para ordenar slots" else "Toca un esquema",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = spec.onSurfaceVariant.copy(alpha = 0.78f)
+                    if (splitFirstPkg != null && splitSecondPkg != null) {
+                        IconButton(
+                            onClick = {
+                                Haptics.perform(context)
+                                val first = splitFirstPkg
+                                splitFirstPkg = splitSecondPkg
+                                splitSecondPkg = first
+                            },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SwapHoriz,
+                                contentDescription = "Intercambiar apps",
+                                tint = spec.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SplitSlotCard(
+                        slotLabel = "App 1 · Arriba",
+                        packageName = splitFirstPkg,
+                        appTitle = splitFirstPkg?.let { appTitleByPkg[it] ?: it },
+                        active = pickerTarget == MenuPickerTarget.SPLIT_FIRST,
+                        accent = spec.primary,
+                        cardBg = spec.surfaceVariant.copy(alpha = 0.52f),
+                        textColor = spec.onSurface,
+                        mutedColor = spec.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            Haptics.perform(context)
+                            pickerQuery = ""
+                            pickerTarget = if (pickerTarget == MenuPickerTarget.SPLIT_FIRST) {
+                                MenuPickerTarget.NONE
+                            } else {
+                                MenuPickerTarget.SPLIT_FIRST
+                            }
+                        }
+                    )
+                    SplitSlotCard(
+                        slotLabel = "App 2 · Abajo",
+                        packageName = splitSecondPkg,
+                        appTitle = splitSecondPkg?.let { appTitleByPkg[it] ?: it },
+                        active = pickerTarget == MenuPickerTarget.SPLIT_SECOND,
+                        accent = Color(0xFF38BDF8),
+                        cardBg = spec.surfaceVariant.copy(alpha = 0.52f),
+                        textColor = spec.onSurface,
+                        mutedColor = spec.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            Haptics.perform(context)
+                            pickerQuery = ""
+                            pickerTarget = if (pickerTarget == MenuPickerTarget.SPLIT_SECOND) {
+                                MenuPickerTarget.NONE
+                            } else {
+                                MenuPickerTarget.SPLIT_SECOND
+                            }
+                        }
                     )
                 }
 
-                val layouts = FloatingDockLayout.entries
-                layouts.chunked(3).forEach { rowLayouts ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                val canLaunchPair = !splitFirstPkg.isNullOrBlank() &&
+                    !splitSecondPkg.isNullOrBlank() &&
+                    splitFirstPkg != splitSecondPkg
+                val canLaunchSingle = !splitFirstPkg.isNullOrBlank()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            val first = splitFirstPkg
+                            val second = splitSecondPkg
+                            if (!first.isNullOrBlank() && !second.isNullOrBlank() && first != second) {
+                                Haptics.perform(context, strong = true)
+                                onSplitScreen(first, second)
+                            } else if (!first.isNullOrBlank()) {
+                                Haptics.perform(context)
+                                pickerQuery = ""
+                                pickerTarget = MenuPickerTarget.SPLIT_SECOND
+                            } else {
+                                Haptics.perform(context)
+                                pickerQuery = ""
+                                pickerTarget = MenuPickerTarget.SPLIT_FIRST
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (canLaunchPair) spec.primary else spec.primary.copy(alpha = 0.22f),
+                        border = if (canLaunchPair) null else BorderStroke(1.dp, spec.primary.copy(alpha = 0.45f))
                     ) {
-                        rowLayouts.forEach { layout ->
-                            val isCurrent = layout == activeLayout && entries.size >= layout.minApps
-                            val missing = (layout.minApps - entries.size).coerceAtLeast(0)
-                            DockLayoutTile(
-                                layout = layout,
-                                selected = isCurrent || pendingLayout == layout,
-                                missingCount = missing,
-                                accent = spec.primary,
-                                cardBg = spec.surfaceVariant.copy(alpha = 0.52f),
-                                textColor = spec.onSurface,
-                                mutedColor = spec.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    Haptics.perform(context)
-                                    pickingForSplit = false
-                                    if (entries.size >= layout.minApps) {
-                                        pendingLayout = null
-                                        onApplyLayout(layout)
-                                    } else {
-                                        pendingLayout = layout
-                                        showAppPicker = true
-                                    }
-                                }
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Splitscreen,
+                                contentDescription = null,
+                                tint = if (canLaunchPair) spec.onPrimary else spec.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = when {
+                                    canLaunchPair -> "Abrir en pantalla dividida"
+                                    canLaunchSingle -> "Elegir 2ª app para dividir"
+                                    else -> "Elegir apps para dividir"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (canLaunchPair) spec.onPrimary else spec.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (canLaunchSingle && !canLaunchPair) {
+                        Surface(
+                            onClick = {
+                                val first = splitFirstPkg ?: return@Surface
+                                Haptics.perform(context)
+                                onSplitScreen(first, null)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = spec.surfaceVariant.copy(alpha = 0.58f),
+                            border = BorderStroke(0.8.dp, spec.outlineVariant.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "Dividir ya",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = spec.onSurface,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
                             )
                         }
                     }
                 }
             }
 
-            // 5. Selector rápido inline para "+ Añadir app", pantalla dividida o completar slots de un layout
-            AnimatedVisibility(visible = showAppPicker) {
+            // 5. Selector rápido inline de aplicaciones
+            AnimatedVisibility(visible = pickerTarget != MenuPickerTarget.NONE) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -454,47 +571,23 @@ fun FloatingWindowMenuContent(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val targetLayout = pendingLayout
-                    val missing = targetLayout?.let { (it.minApps - entries.size).coerceAtLeast(1) }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = when {
-                                pickingForSplit && selectedEntry != null ->
-                                    "Elige la 2ª app para dividir con ${selectedEntry.label}"
-                                targetLayout != null && missing != null ->
-                                    "Elige $missing app${if (missing > 1) "s" else ""} más para ${targetLayout.label}"
-                                else -> "Añadir app al espacio flotante"
+                            text = when (pickerTarget) {
+                                MenuPickerTarget.SPLIT_FIRST -> "Elige la 1ª app (parte superior)"
+                                MenuPickerTarget.SPLIT_SECOND -> "Elige la 2ª app (parte inferior)"
+                                MenuPickerTarget.ADD_FLOATING -> "Abrir una app en ventana flotante"
+                                MenuPickerTarget.NONE -> ""
                             },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = spec.primary,
                             modifier = Modifier.weight(1f)
                         )
-                        if (pickingForSplit && selectedEntry != null) {
-                            Surface(
-                                onClick = {
-                                    Haptics.perform(context)
-                                    pickingForSplit = false
-                                    showAppPicker = false
-                                    onSplitScreen(selectedEntry.packageName, null)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = spec.primary.copy(alpha = 0.2f)
-                            ) {
-                                Text(
-                                    text = "Dividir ya",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = spec.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
                         IconButton(
                             onClick = {
-                                showAppPicker = false
-                                pendingLayout = null
-                                pickingForSplit = false
+                                pickerTarget = MenuPickerTarget.NONE
+                                pickerQuery = ""
                             },
                             modifier = Modifier.size(26.dp)
                         ) {
@@ -507,7 +600,6 @@ fun FloatingWindowMenuContent(
                         }
                     }
 
-                    // Mini buscador de apps
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = spec.surface.copy(alpha = 0.72f),
@@ -563,28 +655,38 @@ fun FloatingWindowMenuContent(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(filteredApps, key = { it.id }) { app ->
+                        items(
+                            items = filteredApps,
+                            key = { it.id },
+                            contentType = { "picker_app" }
+                        ) { app ->
                             val pkg = app.packageName ?: return@items
                             Column(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         Haptics.perform(context)
-                                        if (pickingForSplit && selectedEntry != null) {
-                                            pickingForSplit = false
-                                            showAppPicker = false
-                                            pickerQuery = ""
-                                            onSplitScreen(selectedEntry.packageName, pkg)
-                                        } else {
-                                            val nextCount = entries.size + 1
-                                            val readyLayout = pendingLayout?.takeIf { nextCount >= it.minApps }
-                                            val keepOpen = pendingLayout != null && readyLayout == null
-                                            onAddApp(pkg, readyLayout, keepOpen)
-                                            pickerQuery = ""
-                                            if (!keepOpen) {
-                                                pendingLayout = null
-                                                showAppPicker = false
+                                        when (pickerTarget) {
+                                            MenuPickerTarget.SPLIT_FIRST -> {
+                                                splitFirstPkg = pkg
+                                                pickerQuery = ""
+                                                pickerTarget = if (splitSecondPkg.isNullOrBlank()) {
+                                                    MenuPickerTarget.SPLIT_SECOND
+                                                } else {
+                                                    MenuPickerTarget.NONE
+                                                }
                                             }
+                                            MenuPickerTarget.SPLIT_SECOND -> {
+                                                splitSecondPkg = pkg
+                                                pickerQuery = ""
+                                                pickerTarget = MenuPickerTarget.NONE
+                                            }
+                                            MenuPickerTarget.ADD_FLOATING -> {
+                                                pickerQuery = ""
+                                                pickerTarget = MenuPickerTarget.NONE
+                                                onAddApp(pkg)
+                                            }
+                                            MenuPickerTarget.NONE -> Unit
                                         }
                                     }
                                     .padding(vertical = 6.dp, horizontal = 2.dp),
@@ -610,19 +712,81 @@ fun FloatingWindowMenuContent(
 }
 
 @Composable
+private fun SplitSlotCard(
+    slotLabel: String,
+    packageName: String?,
+    appTitle: String?,
+    active: Boolean,
+    accent: Color,
+    cardBg: Color,
+    textColor: Color,
+    mutedColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = if (active) accent.copy(alpha = 0.18f) else cardBg,
+        border = BorderStroke(
+            width = if (active) 1.3.dp else 0.8.dp,
+            color = if (active) accent else mutedColor.copy(alpha = 0.24f)
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!packageName.isNullOrBlank()) {
+                AppPackageIcon(packageName = packageName, sizeDp = 32)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = slotLabel,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = slotLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = if (active) accent else mutedColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = appTitle ?: "Elegir app",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun FloatingAppChipCard(
     entry: FloatingAppEntry,
-    slotNumber: Int,
     selected: Boolean,
-    canMoveLeft: Boolean,
-    canMoveRight: Boolean,
     accent: Color,
     surfaceColor: Color,
     textColor: Color,
     mutedColor: Color,
     onSelect: () -> Unit,
-    onMoveLeft: () -> Unit,
-    onMoveRight: () -> Unit,
     onRemove: () -> Unit
 ) {
     Surface(
@@ -636,7 +800,7 @@ private fun FloatingAppChipCard(
     ) {
         Column(
             modifier = Modifier
-                .width(106.dp)
+                .width(98.dp)
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -647,10 +811,10 @@ private fun FloatingAppChipCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "#$slotNumber",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (selected) accent else mutedColor
+                    text = if (entry.minimized) "Burbuja" else "Activa",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.Medium,
+                    color = if (entry.minimized) mutedColor else Color(0xFF34D399)
                 )
                 Icon(
                     imageVector = Icons.Filled.Close,
@@ -670,35 +834,6 @@ private fun FloatingAppChipCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (selected && (canMoveLeft || canMoveRight)) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                        contentDescription = "Mover slot izquierda",
-                        tint = if (canMoveLeft) accent else mutedColor.copy(alpha = 0.25f),
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable(enabled = canMoveLeft, onClick = onMoveLeft)
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "Mover slot derecha",
-                        tint = if (canMoveRight) accent else mutedColor.copy(alpha = 0.25f),
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable(enabled = canMoveRight, onClick = onMoveRight)
-                    )
-                }
-            } else {
-                Text(
-                    text = if (entry.minimized) "Burbuja" else "Activa",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = if (entry.minimized) mutedColor else Color(0xFF34D399)
-                )
-            }
         }
     }
 }
@@ -733,118 +868,6 @@ private fun WindowActionPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-private fun DockLayoutTile(
-    layout: FloatingDockLayout,
-    selected: Boolean,
-    missingCount: Int,
-    accent: Color,
-    cardBg: Color,
-    textColor: Color,
-    mutedColor: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) accent.copy(alpha = 0.18f) else cardBg,
-        border = BorderStroke(
-            width = if (selected) 1.3.dp else 0.7.dp,
-            color = if (selected) accent else mutedColor.copy(alpha = 0.22f)
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            DockLayoutPreviewIcon(
-                layout = layout,
-                fillColor = if (selected) accent.copy(alpha = 0.45f) else textColor.copy(alpha = 0.16f),
-                strokeColor = if (selected) accent else textColor.copy(alpha = 0.55f),
-                modifier = Modifier.size(width = 44.dp, height = 34.dp)
-            )
-            Text(
-                text = layout.label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-            if (missingCount > 0) {
-                Text(
-                    text = "+$missingCount app${if (missingCount > 1) "s" else ""}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = accent.copy(alpha = 0.9f)
-                )
-            }
-        }
-    }
-}
-
-/** Miniatura vectorial estilo Snap Layouts que muestra los slots de cada esquema. */
-@Composable
-private fun DockLayoutPreviewIcon(
-    layout: FloatingDockLayout,
-    fillColor: Color,
-    strokeColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier) {
-        val gap = 3.dp.toPx()
-        val r = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-        val stroke = Stroke(width = 1.2.dp.toPx())
-        val w = size.width
-        val h = size.height
-
-        fun box(x: Float, y: Float, bw: Float, bh: Float) {
-            drawRoundRect(color = fillColor, topLeft = Offset(x, y), size = Size(bw, bh), cornerRadius = r)
-            drawRoundRect(color = strokeColor, topLeft = Offset(x, y), size = Size(bw, bh), cornerRadius = r, style = stroke)
-        }
-
-        when (layout) {
-            FloatingDockLayout.CENTER -> box(w * 0.14f, h * 0.12f, w * 0.72f, h * 0.76f)
-            FloatingDockLayout.SPLIT_VERTICAL -> {
-                val halfH = (h - gap) / 2f
-                box(0f, 0f, w, halfH)
-                box(0f, halfH + gap, w, halfH)
-            }
-            FloatingDockLayout.SPLIT_HORIZONTAL -> {
-                val halfW = (w - gap) / 2f
-                box(0f, 0f, halfW, h)
-                box(halfW + gap, 0f, halfW, h)
-            }
-            FloatingDockLayout.MAIN_PLUS_TWO -> {
-                val topH = (h - gap) * 0.54f
-                val botH = h - topH - gap
-                val halfW = (w - gap) / 2f
-                box(0f, 0f, w, topH)
-                box(0f, topH + gap, halfW, botH)
-                box(halfW + gap, topH + gap, halfW, botH)
-            }
-            FloatingDockLayout.GRID_2X2 -> {
-                val halfW = (w - gap) / 2f
-                val halfH = (h - gap) / 2f
-                box(0f, 0f, halfW, halfH)
-                box(halfW + gap, 0f, halfW, halfH)
-                box(0f, halfH + gap, halfW, halfH)
-                box(halfW + gap, halfH + gap, halfW, halfH)
-            }
-            FloatingDockLayout.CASCADE -> {
-                val bw = w * 0.62f
-                val bh = h * 0.56f
-                box(0f, 0f, bw, bh)
-                box(w * 0.19f, h * 0.22f, bw, bh)
-                box(w * 0.38f, h * 0.44f, bw, bh)
-            }
         }
     }
 }
