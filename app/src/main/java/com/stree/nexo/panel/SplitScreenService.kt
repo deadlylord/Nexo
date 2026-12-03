@@ -517,13 +517,63 @@ class SplitScreenService : AccessibilityService() {
             return
         }
 
-        val openSecond = Runnable {
+        // En Android 13+ varios OEMs (incluido Motorola) devuelven true en
+        // GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN sin activar split-screen realmente.
+        // Verificamos las ventanas antes de lanzar la 2ª app; si no se dividió,
+        // pasamos automáticamente al flujo nativo por Recientes.
+        val verifyDelayMs = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            340L
+        } else {
+            secondDelayMs
+        }
+        val verifyAndOpenSecond = Runnable {
             secondRunnable = null
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                !isSplitStageActive()
+            ) {
+                triggerNativeRecentsSplit(launchSecondAfter = true)
+                return@Runnable
+            }
             launchSecond()
             clearPending()
         }
-        secondRunnable = openSecond
-        handler.postDelayed(openSecond, secondDelayMs)
+        secondRunnable = verifyAndOpenSecond
+        handler.postDelayed(verifyAndOpenSecond, verifyDelayMs)
+    }
+
+    /**
+     * Comprueba si el sistema ya entró en pantalla dividida o en el selector de 2ª app:
+     * la ventana de la 1ª app se reduce a una fracción de pantalla (< 82% alto/ancho)
+     * o aparece el launcher en modo selección de split.
+     */
+    private fun isSplitStageActive(): Boolean {
+        val allWindows = runCatching { windows }.getOrNull().orEmpty()
+        val dm = resources.displayMetrics
+        val minSizePx = (120 * dm.density.coerceAtLeast(1f)).toInt()
+        val rect = Rect()
+        val firstPkg = pendingFirstPackage
+
+        var sawReducedAppWindow = false
+        var sawFullscreenFirstApp = false
+
+        for (w in allWindows) {
+            if (w.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            w.getBoundsInScreen(rect)
+            if (rect.width() < minSizePx || rect.height() < minSizePx) continue
+
+            val rootPkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
+            val isFullHeight = rect.height() >= (dm.heightPixels * 0.85f)
+            val isFullWidth = rect.width() >= (dm.widthPixels * 0.90f)
+            val isReduced = rect.height() < (dm.heightPixels * 0.80f) || rect.width() < (dm.widthPixels * 0.82f)
+
+            if (rootPkg == firstPkg && isFullHeight && isFullWidth) {
+                sawFullscreenFirstApp = true
+            }
+            if (isReduced && rootPkg != packageName && rootPkg != "com.android.systemui") {
+                sawReducedAppWindow = true
+            }
+        }
+        return sawReducedAppWindow && !sawFullscreenFirstApp
     }
 
     private fun scheduleRecentsStep(delayMs: Long, action: () -> Unit) {
@@ -632,10 +682,18 @@ class SplitScreenService : AccessibilityService() {
 
     private fun finishNativeSplitStep(launchSecondAfter: Boolean) {
         if (!launchSecondAfter) return
-        val waitForStageMs = secondDelayMs.coerceAtLeast(750L)
-        scheduleRecentsStep(waitForStageMs) {
-            launchSecond()
-            clearPending()
+        waitForSplitStageThenLaunchSecond(attempt = 0)
+    }
+
+    private fun waitForSplitStageThenLaunchSecond(attempt: Int) {
+        val delayMs = if (attempt == 0) 450L else 180L
+        scheduleRecentsStep(delayMs) {
+            if (isSplitStageActive() || attempt >= 7) {
+                launchSecond()
+                clearPending()
+            } else {
+                waitForSplitStageThenLaunchSecond(attempt + 1)
+            }
         }
     }
 
@@ -929,8 +987,17 @@ class SplitScreenService : AccessibilityService() {
             val direct = runCatching {
                 service.performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
             }.getOrDefault(false)
-            if (direct) return true
-            service.triggerNativeRecentsSplit(launchSecondAfter = false)
+            if (!direct) {
+                service.triggerNativeRecentsSplit(launchSecondAfter = false)
+                return true
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                service.scheduleRecentsStep(340L) {
+                    if (!service.isSplitStageActive()) {
+                        service.triggerNativeRecentsSplit(launchSecondAfter = false)
+                    }
+                }
+            }
             return true
         }
 
