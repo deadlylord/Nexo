@@ -190,7 +190,11 @@ object FloatingWindowRegistry {
                 list.filterNot { it.packageName == firstPackage || it.packageName == secondPackage }
             }
             EdgePanelService.syncFloatingBubble(appContext)
-            return com.stree.nexo.panel.SplitScreenService.launchSplitPair(appContext, firstPackage, secondPackage)
+            return com.stree.nexo.SplitScreenActivity.launch(
+                context = appContext,
+                firstPackage = firstPackage,
+                secondPackage = secondPackage
+            )
         }
 
         _entries.update { list -> list.filterNot { it.packageName == firstPackage } }

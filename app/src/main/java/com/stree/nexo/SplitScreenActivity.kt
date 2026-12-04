@@ -10,20 +10,34 @@ import android.os.Looper
 import android.widget.Toast
 
 /**
- * Coordinador de parejas basado únicamente en APIs públicas.
- * Android decide finalmente si coloca las actividades una junto a otra.
+ * Activity trampolín (singleTask, sin UI) para abrir parejas de apps en pantalla dividida nativa.
+ * Al lanzar desde una Activity (mSourceRecord presente), Android aplica
+ * FLAG_ACTIVITY_LAUNCH_ADJACENT | FLAG_ACTIVITY_TASK_ON_HOME en la segunda app.
  */
 class SplitScreenActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
+    private var pendingSecond: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleLaunchIntent(intent)
+    }
 
-        val firstPackage = intent.getStringExtra(EXTRA_FIRST_PACKAGE).orEmpty()
-        val firstClass = intent.getStringExtra(EXTRA_FIRST_CLASS).orEmpty()
-        val secondPackage = intent.getStringExtra(EXTRA_SECOND_PACKAGE).orEmpty()
-        val secondClass = intent.getStringExtra(EXTRA_SECOND_CLASS).orEmpty()
-        val delay = intent.getLongExtra(EXTRA_DELAY, DEFAULT_DELAY_MS)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(launchIntent: Intent?) {
+        pendingSecond?.let { handler.removeCallbacks(it) }
+        pendingSecond = null
+
+        val firstPackage = launchIntent?.getStringExtra(EXTRA_FIRST_PACKAGE).orEmpty()
+        val firstClass = launchIntent?.getStringExtra(EXTRA_FIRST_CLASS).orEmpty()
+        val secondPackage = launchIntent?.getStringExtra(EXTRA_SECOND_PACKAGE).orEmpty()
+        val secondClass = launchIntent?.getStringExtra(EXTRA_SECOND_CLASS).orEmpty()
+        val delay = (launchIntent?.getLongExtra(EXTRA_DELAY, DEFAULT_DELAY_MS) ?: DEFAULT_DELAY_MS)
             .coerceIn(300L, 3_000L)
 
         val first = resolveApp(firstPackage, firstClass)
@@ -35,7 +49,7 @@ class SplitScreenActivity : Activity() {
         }
 
         val firstOpened = runCatching {
-            startActivity(first.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            startActivity(Intent(first).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
         }.getOrDefault(false)
         if (!firstOpened) {
@@ -44,20 +58,25 @@ class SplitScreenActivity : Activity() {
             return
         }
 
-        handler.postDelayed({
+        val launchSecond = Runnable {
+            pendingSecond = null
+            var flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
+                Intent.FLAG_ACTIVITY_TASK_ON_HOME
+            if (firstPackage == secondPackage) {
+                flags = flags or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            }
             val secondOpened = runCatching {
-                startActivity(second.addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
-                        Intent.FLAG_ACTIVITY_TASK_ON_HOME
-                ))
+                startActivity(Intent(second).addFlags(flags))
                 true
             }.getOrDefault(false)
             if (!secondOpened) {
                 Toast.makeText(this, "No se pudo abrir la segunda aplicación", Toast.LENGTH_LONG).show()
             }
             finish()
-        }, delay)
+        }
+        pendingSecond = launchSecond
+        handler.postDelayed(launchSecond, delay)
     }
 
     private fun resolveApp(packageName: String, className: String): Intent? {
@@ -65,10 +84,18 @@ class SplitScreenActivity : Activity() {
         if (className.isNotBlank()) {
             return Intent().setComponent(ComponentName(packageName, className))
         }
-        return packageManager.getLaunchIntentForPackage(packageName)
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        val component = launch.component
+        return if (component != null) {
+            Intent().setComponent(component)
+        } else {
+            launch
+        }
     }
 
     override fun onDestroy() {
+        pendingSecond?.let { handler.removeCallbacks(it) }
+        pendingSecond = null
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -84,9 +111,9 @@ class SplitScreenActivity : Activity() {
         fun launch(
             context: Context,
             firstPackage: String,
-            firstClass: String?,
+            firstClass: String? = null,
             secondPackage: String,
-            secondClass: String?,
+            secondClass: String? = null,
             delay: Long = DEFAULT_DELAY_MS
         ): Boolean = runCatching {
             context.startActivity(Intent(context, SplitScreenActivity::class.java).apply {
@@ -95,8 +122,12 @@ class SplitScreenActivity : Activity() {
                 putExtra(EXTRA_SECOND_PACKAGE, secondPackage)
                 putExtra(EXTRA_SECOND_CLASS, secondClass.orEmpty())
                 putExtra(EXTRA_DELAY, delay)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
+                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
             })
             true
         }.getOrDefault(false)

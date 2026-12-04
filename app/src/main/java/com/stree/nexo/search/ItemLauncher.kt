@@ -24,13 +24,13 @@ object ItemLauncher {
             val uri = item.intent.data ?: return false
             val first = uri.getQueryParameter("first") ?: return false
             val second = uri.getQueryParameter("second") ?: return false
-            return com.stree.nexo.panel.SplitScreenService.launchSplitPair(
+            return SplitScreenActivity.launch(
                 context = context,
                 firstPackage = first,
-                secondPackage = second,
                 firstClass = uri.getQueryParameter("firstClass"),
+                secondPackage = second,
                 secondClass = uri.getQueryParameter("secondClass"),
-                delayMs = uri.getQueryParameter("delay")?.toLongOrNull() ?: 700L
+                delay = uri.getQueryParameter("delay")?.toLongOrNull() ?: 1_000L
             )
         }
         if (item.intent?.action == "com.stree.nexo.OPEN_APP") {

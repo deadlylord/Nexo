@@ -126,6 +126,7 @@
             android:name=".SplitScreenActivity"
             android:excludeFromRecents="true"
             android:exported="false"
+            android:launchMode="singleTask"
             android:taskAffinity="com.stree.nexo.pair"
             android:theme="@style/Theme.Nexo.Panel" />
 
