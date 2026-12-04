@@ -960,6 +960,8 @@ class SplitScreenService : AccessibilityService() {
         fun overlayWindowManager(): WindowManager? =
             runCatching { instance?.getSystemService(WindowManager::class.java) }.getOrNull()
 
+        fun currentBackgroundAppPackage(): String? = instance?.lastBackgroundAppPackage
+
         fun performBack(): Boolean =
             runCatching { instance?.performGlobalAction(GLOBAL_ACTION_BACK) == true }.getOrDefault(false)
 

@@ -97,11 +97,8 @@ object ItemLauncher {
         return launchIntentFullscreen(context, intent)
     }
 
-    /** Abre un Intent en pantalla completa normal (evita que quede en modo freeform). */
-    fun launchIntentFullscreen(context: Context, rawIntent: Intent): Boolean {
-        val intent = Intent(rawIntent).addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-        )
+    /** Construye opciones para forzar modo pantalla completa (saca tareas de freeform). */
+    internal fun buildFullscreenOptionsBundle(): Bundle {
         val options = ActivityOptions.makeBasic()
         runCatching {
             val method = ActivityOptions::class.java.getMethod(
@@ -110,9 +107,17 @@ object ItemLauncher {
             )
             method.invoke(options, WINDOWING_MODE_FULLSCREEN)
         }
-        val bundle = options.toBundle().apply {
+        return options.toBundle().apply {
             putInt(EXTRA_LAUNCH_WINDOWING_MODE, WINDOWING_MODE_FULLSCREEN)
         }
+    }
+
+    /** Abre un Intent en pantalla completa normal (evita que quede en modo freeform). */
+    fun launchIntentFullscreen(context: Context, rawIntent: Intent): Boolean {
+        val intent = Intent(rawIntent).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+        )
+        val bundle = buildFullscreenOptionsBundle()
         return runCatching {
             context.startActivity(intent, bundle)
             true

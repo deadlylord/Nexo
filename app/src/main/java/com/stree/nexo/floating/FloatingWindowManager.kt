@@ -185,31 +185,34 @@ object FloatingWindowRegistry {
      */
     fun openSplitScreen(context: Context, firstPackage: String, secondPackage: String?): Boolean {
         val appContext = context.applicationContext
-        if (!secondPackage.isNullOrBlank() && secondPackage != firstPackage) {
+        val resolvedSecond = secondPackage?.takeIf { it.isNotBlank() && it != firstPackage }
+            ?: com.stree.nexo.panel.SplitScreenService.currentBackgroundAppPackage()
+                ?.takeIf { pkg ->
+                    pkg.isNotBlank() &&
+                        pkg != firstPackage &&
+                        pkg != appContext.packageName &&
+                        appContext.packageManager.getLaunchIntentForPackage(pkg) != null
+                }
+
+        if (resolvedSecond != null) {
             _entries.update { list ->
-                list.filterNot { it.packageName == firstPackage || it.packageName == secondPackage }
+                list.filterNot { it.packageName == firstPackage || it.packageName == resolvedSecond }
             }
             EdgePanelService.syncFloatingBubble(appContext)
             return com.stree.nexo.SplitScreenActivity.launch(
                 context = appContext,
                 firstPackage = firstPackage,
-                secondPackage = secondPackage
+                secondPackage = resolvedSecond,
+                forceFullscreenFirst = true
             )
         }
 
-        _entries.update { list -> list.filterNot { it.packageName == firstPackage } }
-        EdgePanelService.syncFloatingBubble(appContext)
-        ItemLauncher.launchPackageFullscreen(appContext, firstPackage)
-        mainHandler.postDelayed({
-            if (!com.stree.nexo.panel.SplitScreenService.performToggleSplitScreen()) {
-                android.widget.Toast.makeText(
-                    appContext,
-                    "Activa Nexo en Accesibilidad para dividir automáticamente o elige 2 apps en el menú",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-            }
-        }, 320L)
-        return true
+        android.widget.Toast.makeText(
+            appContext,
+            "Elige una segunda app para abrir en pantalla dividida",
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+        return false
     }
 
     /**

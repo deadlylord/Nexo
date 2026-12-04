@@ -179,12 +179,16 @@ class FloatingWindowMenuActivity : ComponentActivity() {
                                 dismiss()
                             },
                             onSplitScreen = { firstPkg, secondPkg ->
-                                FloatingWindowRegistry.openSplitScreen(
-                                    context = this@FloatingWindowMenuActivity,
-                                    firstPackage = firstPkg,
-                                    secondPackage = secondPkg
-                                )
-                                dismiss()
+                                if (!closing) {
+                                    closing = true
+                                    shown = false
+                                    FloatingWindowRegistry.openSplitScreen(
+                                        context = applicationContext,
+                                        firstPackage = firstPkg,
+                                        secondPackage = secondPkg
+                                    )
+                                    finishNoSystemAnimation(removeTask = true)
+                                }
                             },
                             onRemoveApp = { pkg ->
                                 val willBeEmpty = FloatingWindowRegistry.entries.value.none { it.packageName != pkg }

@@ -317,6 +317,7 @@ class EdgePanelService : Service() {
     private val gestureHandler = Handler(Looper.getMainLooper())
     private val gestureScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pullInwardActive = false
+    private var downDuringLiveAlert = false
     private var pullDownRecentsTriggered = false
     private var pullRecentsHighlighted = false
     private var pullStartY = 0f
@@ -2642,6 +2643,16 @@ class EdgePanelService : Service() {
         }
     }
 
+    private fun openPanelFromLiveAlert() {
+        Haptics.perform(this)
+        hideNotificationPreviewPopup()
+        collapseLiveAlert()
+        val primaryAction = Prefs.edgeGestureAction(this, EdgeGesture.SINGLE_TAP).takeIf {
+            it == EdgeGestureAction.OPEN_PANEL || it == EdgeGestureAction.OPEN_SPOTLIGHT
+        } ?: EdgeGestureAction.OPEN_PANEL
+        executeAction(primaryAction, EdgeGesture.SWIPE_IN)
+    }
+
     private fun handleTouch(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             downRawX = event.rawX
@@ -2649,6 +2660,7 @@ class EdgePanelService : Service() {
             rejectedGesture = false
             doubleTapHandled = false
             pullInwardActive = false
+            downDuringLiveAlert = handleView?.isShowingLiveAlert() == true || notificationPreviewView != null
             pullDownRecentsTriggered = false
             pullRecentsHighlighted = false
             pullStartY = event.rawY
@@ -2659,7 +2671,7 @@ class EdgePanelService : Service() {
             gestureHandler.removeCallbacks(armDualSelectorAction)
             gestureHandler.removeCallbacks(holdAction)
             handleView?.alpha = 1f
-            if (Prefs.edgeGestureAction(this, EdgeGesture.PULL_HOLD) == EdgeGestureAction.LAST_APP) {
+            if (!downDuringLiveAlert && Prefs.edgeGestureAction(this, EdgeGesture.PULL_HOLD) == EdgeGestureAction.LAST_APP) {
                 prefetchPreviousApp()
             }
         }
@@ -2673,6 +2685,20 @@ class EdgePanelService : Service() {
                 val dy = event.rawY - downRawY
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) rejectedGesture = true
                 val inward = if (Prefs.panelSide(this) == PanelSide.START) dx else -dx
+                if (downDuringLiveAlert) {
+                    if (inward >= dp(20) && abs(dx) > abs(dy) * 1.05f) {
+                        pullTriggered = true
+                        rejectedGesture = true
+                        downDuringLiveAlert = false
+                        dualSelectorPending = false
+                        pullArmed = false
+                        gestureHandler.removeCallbacks(armDualSelectorAction)
+                        gestureHandler.removeCallbacks(holdAction)
+                        gestureHandler.removeCallbacks(collapseAlertRunnable)
+                        openPanelFromLiveAlert()
+                    }
+                    return true
+                }
                 val holdGestureAction = Prefs.edgeGestureAction(this, EdgeGesture.PULL_HOLD)
 
                 if (!pullInwardActive && inward >= dp(18) && abs(dx) > abs(dy) * 1.05f) {
@@ -2794,10 +2820,12 @@ class EdgePanelService : Service() {
                 val wasPullVisual = handleView?.liveMode == EdgeLiveMode.LAST_APP_PREVIEW ||
                     handleView?.liveMode == EdgeLiveMode.BACK_PULL
                 val wasPullInward = pullInwardActive
+                val wasLiveAlert = downDuringLiveAlert
                 val wasRecentsSelected = pullRecentsHighlighted
                 dualSelectorPending = false
                 pullArmed = false
                 pullInwardActive = false
+                downDuringLiveAlert = false
                 pullRecentsHighlighted = false
                 pullBackTickPlayed = false
                 handleView?.setPullRecentsSelected(false)
@@ -2827,9 +2855,13 @@ class EdgePanelService : Service() {
                     if (wasPullInward) {
                         collapseLiveAlert()
                         executeGesture(EdgeGesture.SWIPE_IN)
-                    } else if (inward >= dp(24) && abs(dx) > abs(dy) * 1.05f) {
-                        collapseLiveAlert()
-                        executeGesture(EdgeGesture.SWIPE_IN)
+                    } else if (inward >= dp(20) && abs(dx) > abs(dy) * 1.05f) {
+                        if (wasLiveAlert) {
+                            openPanelFromLiveAlert()
+                        } else {
+                            collapseLiveAlert()
+                            executeGesture(EdgeGesture.SWIPE_IN)
+                        }
                     } else if (abs(dy) >= dp(32) && abs(dy) > abs(dx) * 1.5f) {
                         collapseLiveAlert()
                         executeGesture(if (dy < 0) EdgeGesture.SWIPE_UP else EdgeGesture.SWIPE_DOWN)

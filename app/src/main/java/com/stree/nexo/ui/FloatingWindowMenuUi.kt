@@ -102,14 +102,27 @@ fun FloatingWindowMenuContent(
     val spec = remember(style, themeRevision) { style.visualSpec(context, light = false) }
     val shape = RoundedCornerShape(28.dp)
 
+    val backgroundAppPkg = remember(context) {
+        com.stree.nexo.panel.SplitScreenService.currentBackgroundAppPackage()?.takeIf { pkg ->
+            pkg.isNotBlank() &&
+                pkg != context.packageName &&
+                context.packageManager.getLaunchIntentForPackage(pkg) != null
+        }
+    }
+
     var selectedPkg by remember { mutableStateOf(entries.firstOrNull()?.packageName) }
     var splitFirstPkg by remember { mutableStateOf(entries.getOrNull(0)?.packageName) }
-    var splitSecondPkg by remember { mutableStateOf(entries.getOrNull(1)?.packageName) }
+    var splitSecondPkg by remember {
+        mutableStateOf(
+            entries.getOrNull(1)?.packageName
+                ?: backgroundAppPkg?.takeIf { it != entries.getOrNull(0)?.packageName }
+        )
+    }
     var pickerTarget by remember {
         mutableStateOf(
             when {
-                initialSplitMode && entries.isNotEmpty() -> MenuPickerTarget.SPLIT_SECOND
-                initialSplitMode -> MenuPickerTarget.SPLIT_FIRST
+                initialSplitMode && splitFirstPkg != null && splitSecondPkg == null -> MenuPickerTarget.SPLIT_SECOND
+                initialSplitMode && splitFirstPkg == null -> MenuPickerTarget.SPLIT_FIRST
                 entries.isEmpty() -> MenuPickerTarget.SPLIT_FIRST
                 else -> MenuPickerTarget.NONE
             }
@@ -126,6 +139,7 @@ fun FloatingWindowMenuContent(
         }
         if (splitSecondPkg == null) {
             splitSecondPkg = entries.firstOrNull { it.packageName != splitFirstPkg }?.packageName
+                ?: backgroundAppPkg?.takeIf { it != splitFirstPkg }
         }
     }
 
@@ -535,26 +549,6 @@ fun FloatingWindowMenuContent(
                                 color = if (canLaunchPair) spec.onPrimary else spec.primary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    if (canLaunchSingle && !canLaunchPair) {
-                        Surface(
-                            onClick = {
-                                val first = splitFirstPkg ?: return@Surface
-                                Haptics.perform(context)
-                                onSplitScreen(first, null)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = spec.surfaceVariant.copy(alpha = 0.58f),
-                            border = BorderStroke(0.8.dp, spec.outlineVariant.copy(alpha = 0.35f))
-                        ) {
-                            Text(
-                                text = "Dividir ya",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = spec.onSurface,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
                             )
                         }
                     }

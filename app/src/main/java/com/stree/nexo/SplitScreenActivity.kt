@@ -9,6 +9,9 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 
+import com.stree.nexo.floating.FloatingWindowRegistry
+import com.stree.nexo.search.ItemLauncher
+
 /**
  * Activity trampolín (singleTask, sin UI) para abrir parejas de apps en pantalla dividida nativa.
  * Al lanzar desde una Activity (mSourceRecord presente), Android aplica
@@ -39,6 +42,10 @@ class SplitScreenActivity : Activity() {
         val secondClass = launchIntent?.getStringExtra(EXTRA_SECOND_CLASS).orEmpty()
         val delay = (launchIntent?.getLongExtra(EXTRA_DELAY, DEFAULT_DELAY_MS) ?: DEFAULT_DELAY_MS)
             .coerceIn(300L, 3_000L)
+        val trackedFloating = FloatingWindowRegistry.entries.value
+        val firstWasFloating = launchIntent?.getBooleanExtra(EXTRA_FORCE_FULLSCREEN_FIRST, false) == true ||
+            trackedFloating.any { it.packageName == firstPackage }
+        val secondWasFloating = trackedFloating.any { it.packageName == secondPackage }
 
         val first = resolveApp(firstPackage, firstClass)
         val second = resolveApp(secondPackage, secondClass)
@@ -48,10 +55,10 @@ class SplitScreenActivity : Activity() {
             return
         }
 
-        val firstOpened = runCatching {
-            startActivity(Intent(first).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            true
-        }.getOrDefault(false)
+        if (firstWasFloating) FloatingWindowRegistry.remove(applicationContext, firstPackage)
+        if (secondWasFloating) FloatingWindowRegistry.remove(applicationContext, secondPackage)
+
+        val firstOpened = launchFirstApp(first, forceFullscreen = firstWasFloating)
         if (!firstOpened) {
             Toast.makeText(this, "No se pudo abrir la primera aplicación", Toast.LENGTH_LONG).show()
             finish()
@@ -77,6 +84,27 @@ class SplitScreenActivity : Activity() {
         }
         pendingSecond = launchSecond
         handler.postDelayed(launchSecond, delay)
+    }
+
+    private fun launchFirstApp(first: Intent, forceFullscreen: Boolean): Boolean {
+        if (!forceFullscreen) {
+            return runCatching {
+                startActivity(Intent(first).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+        }
+        val fullscreenIntent = Intent(first).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+        )
+        return runCatching {
+            startActivity(fullscreenIntent, ItemLauncher.buildFullscreenOptionsBundle())
+            true
+        }.getOrElse {
+            runCatching {
+                startActivity(Intent(first).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+        }
     }
 
     private fun resolveApp(packageName: String, className: String): Intent? {
@@ -106,6 +134,7 @@ class SplitScreenActivity : Activity() {
         private const val EXTRA_SECOND_PACKAGE = "packageNameSecondApp"
         private const val EXTRA_SECOND_CLASS = "classNameSecondApp"
         private const val EXTRA_DELAY = "delay"
+        private const val EXTRA_FORCE_FULLSCREEN_FIRST = "forceFullscreenFirst"
         private const val DEFAULT_DELAY_MS = 1_000L
 
         fun launch(
@@ -114,7 +143,8 @@ class SplitScreenActivity : Activity() {
             firstClass: String? = null,
             secondPackage: String,
             secondClass: String? = null,
-            delay: Long = DEFAULT_DELAY_MS
+            delay: Long = DEFAULT_DELAY_MS,
+            forceFullscreenFirst: Boolean = false
         ): Boolean = runCatching {
             context.startActivity(Intent(context, SplitScreenActivity::class.java).apply {
                 putExtra(EXTRA_FIRST_PACKAGE, firstPackage)
@@ -122,6 +152,7 @@ class SplitScreenActivity : Activity() {
                 putExtra(EXTRA_SECOND_PACKAGE, secondPackage)
                 putExtra(EXTRA_SECOND_CLASS, secondClass.orEmpty())
                 putExtra(EXTRA_DELAY, delay)
+                putExtra(EXTRA_FORCE_FULLSCREEN_FIRST, forceFullscreenFirst)
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED or
