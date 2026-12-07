@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.stree.nexo.data.SearchItem
+import com.stree.nexo.search.TelegramLinks
 
 @Composable
 fun ShortcutsScreen(
@@ -59,6 +61,7 @@ fun ShortcutsScreen(
     contacts: List<SearchItem>,
     shortcuts: List<SearchItem>,
     onAdd: (String, String) -> Unit,
+    onUpdate: (String, String, String) -> Unit = { _, _, _ -> },
     onDelete: (String) -> Unit,
     onOpenHomeSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -67,6 +70,7 @@ fun ShortcutsScreen(
     var showPairDialog by remember { mutableStateOf(false) }
     var showWhatsAppDialog by remember { mutableStateOf(false) }
     var showTelegramDialog by remember { mutableStateOf(false) }
+    var editingTelegram by remember { mutableStateOf<SearchItem?>(null) }
     var showAppDialog by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var showContactDialog by remember { mutableStateOf(false) }
@@ -151,8 +155,12 @@ fun ShortcutsScreen(
                 }
             } else {
                 items(shortcuts, key = { it.id }) { shortcut ->
+                    val canEditTelegram = remember(shortcut.id, shortcut.intent) {
+                        shortcut.id.startsWith("custom:") && TelegramLinks.extractEditableTarget(shortcut.intent) != null
+                    }
                     ShortcutRow(
                         shortcut = shortcut,
+                        onEdit = if (canEditTelegram) { { editingTelegram = shortcut } } else null,
                         onDelete = { onDelete(shortcut.id.removePrefix("custom:")) }
                     )
                 }
@@ -262,6 +270,16 @@ fun ShortcutsScreen(
             onAdd(label, target)
             showContactDialog = false
         }
+    }
+    editingTelegram?.let { item ->
+        EditTelegramMessageDialog(
+            item = item,
+            onDismiss = { editingTelegram = null },
+            onSave = { label, target ->
+                onUpdate(item.id.removePrefix("custom:"), label, target)
+                editingTelegram = null
+            }
+        )
     }
 }
 
@@ -470,6 +488,7 @@ internal fun AddAppPairDialog(
 @Composable
 private fun ShortcutRow(
     shortcut: SearchItem,
+    onEdit: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     Surface(
@@ -505,6 +524,16 @@ private fun ShortcutRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (onEdit != null) {
+                IconButton(onClick = onEdit) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = "Editar mensaje de Telegram",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
             IconButton(onClick = onDelete) {

@@ -39,6 +39,16 @@ class CustomShortcutStore(context: Context) {
         return shortcut
     }
 
+    fun update(id: String, label: String, target: String): Boolean {
+        val cleanLabel = label.trim()
+        val normalized = normalizeTarget(target)
+        if (cleanLabel.isBlank() || normalized.isBlank()) return false
+        val current = all()
+        if (current.none { it.id == id }) return false
+        save(current.map { if (it.id == id) it.copy(label = cleanLabel, target = normalized) else it })
+        return true
+    }
+
     fun delete(id: String) {
         save(all().filterNot { it.id == id })
     }

@@ -226,3 +226,80 @@ internal fun TelegramShortcutDialog(
         }
     )
 }
+
+@Composable
+internal fun EditTelegramMessageDialog(
+    item: SearchItem,
+    onDismiss: () -> Unit,
+    onSave: (label: String, target: String) -> Unit
+) {
+    val editable = remember(item.id, item.intent) { TelegramLinks.extractEditableTarget(item.intent) }
+    if (editable == null) {
+        onDismiss()
+        return
+    }
+    var label by remember(item.id) { mutableStateOf(item.title) }
+    var defaultMessage by remember(item.id) { mutableStateOf(editable.draftText.orEmpty()) }
+    val isBot = remember(editable.username) { TelegramLinks.isBotUsername(editable.username) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                painter = painterResource(R.drawable.ic_telegram_chat),
+                contentDescription = null,
+                tint = Color(0xFF26A5E4),
+                modifier = Modifier.size(26.dp)
+            )
+        },
+        title = { Text("Editar mensaje de Telegram") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "@${editable.username} · ${if (isBot) "Bot de Telegram" else "Usuario / canal de Telegram"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF26A5E4)
+                )
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Nombre en el panel") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = defaultMessage,
+                    onValueChange = { defaultMessage = it },
+                    label = { Text("Mensaje predeterminado (opcional)") },
+                    placeholder = { Text("Ej. /resumen o Hola") },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Déjalo vacío si prefieres abrir el chat sin mensaje prellenado.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val cleanLabel = label.trim().ifBlank { editable.username }
+                    val target = TelegramLinks.targetForUsername(
+                        rawUsername = editable.username,
+                        startParam = editable.startParam,
+                        draftText = defaultMessage.trim().ifBlank { null }
+                    ) ?: return@TextButton
+                    onSave(cleanLabel, target)
+                }
+            ) {
+                Text("Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}

@@ -81,6 +81,7 @@ fun MainScreen(
     onOpenFloating: (SearchItem) -> Unit,
     onRequestContacts: () -> Unit,
     onAddShortcut: (String, String) -> Unit,
+    onUpdateShortcut: (String, String, String) -> Unit = { _, _, _ -> },
     onDeleteShortcut: (String) -> Unit,
     onTogglePanel: (Boolean) -> Unit,
     onSideChange: (PanelSide) -> Unit,
@@ -316,6 +317,7 @@ fun MainScreen(
                         },
                         shortcuts = state.allItems.filter { it.id.startsWith("custom:") },
                         onAdd = onAddShortcut,
+                        onUpdate = onUpdateShortcut,
                         onDelete = onDeleteShortcut,
                         onOpenHomeSettings = onOpenHomeSettings,
                         modifier = Modifier

@@ -102,6 +102,9 @@ class SearchRepository(context: Context) {
     fun addCustomShortcut(label: String, target: String): CustomShortcut =
         customStore.add(label, target)
 
+    fun updateCustomShortcut(id: String, label: String, target: String): Boolean =
+        customStore.update(id, label, target)
+
     fun deleteCustomShortcut(id: String) {
         customStore.delete(id)
     }

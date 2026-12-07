@@ -175,6 +175,25 @@ object TelegramLinks {
         )
     }
 
+    data class EditableTelegramTarget(
+        val username: String,
+        val startParam: String?,
+        val draftText: String?
+    )
+
+    /** Extrae usuario, parámetro start y mensaje predeterminado de un Intent de Telegram editable. */
+    fun extractEditableTarget(intent: Intent?): EditableTelegramTarget? {
+        val data = intent?.data ?: return null
+        val username = when {
+            data.scheme.equals("tg", ignoreCase = true) ->
+                data.getQueryParameter("domain")?.trim()?.takeIf { usernamePattern.matches(it) }
+            else -> parseUsername(data.toString())
+        } ?: return null
+        val start = data.getQueryParameter("start")?.trim()?.takeIf { it.isNotEmpty() }
+        val text = data.getQueryParameter("text")?.trim()?.takeIf { it.isNotEmpty() }
+        return EditableTelegramTarget(username = username, startParam = start, draftText = text)
+    }
+
     /** Convierte un Intent `tg://resolve?...` a su equivalente web `https://t.me/...` como respaldo. */
     fun fallbackWebUri(intent: Intent): Uri? {
         val data = intent.data ?: return null

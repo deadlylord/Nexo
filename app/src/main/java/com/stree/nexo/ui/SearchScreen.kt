@@ -1547,6 +1547,7 @@ fun SearchPanel(
     onOpenFloating: (SearchItem) -> Unit,
     onRequestContacts: () -> Unit,
     onAddShortcut: (String, String) -> Unit,
+    onUpdateShortcut: (String, String, String) -> Unit = { _, _, _ -> },
     onAddPinnedShortcut: (String, String) -> Unit,
     onAddPinnedAtSlot: (String, String, Int) -> Unit,
     onAssignSlot: (String, Int) -> Unit,
@@ -1584,6 +1585,7 @@ fun SearchPanel(
     var addKind by remember { mutableStateOf<PanelAddKind?>(null) }
     var addingSlot by remember { mutableStateOf<Int?>(null) }
     var openFolder by remember { mutableStateOf<SearchItem?>(null) }
+    var editingTelegramItem by remember { mutableStateOf<SearchItem?>(null) }
     val launchPanelItem: (SearchItem) -> Unit = { item ->
         if (item.intent?.data?.scheme == "nexo-folder") openFolder = item
         else onItemClick(item)
@@ -2189,8 +2191,24 @@ fun SearchPanel(
             actionItemSlot = null
             addingSlot = null
             addKind = PanelAddKind.MENU
+        },
+        onEditTelegramMessage = { item ->
+            actionItem = null
+            actionItemSlot = null
+            editingTelegramItem = item
         }
     )
+
+    editingTelegramItem?.let { item ->
+        EditTelegramMessageDialog(
+            item = item,
+            onDismiss = { editingTelegramItem = null },
+            onSave = { label, target ->
+                onUpdateShortcut(item.id.removePrefix("custom:"), label, target)
+                editingTelegramItem = null
+            }
+        )
+    }
 
     PanelAddDialogs(
         kind = addKind,
@@ -3594,7 +3612,8 @@ private fun ItemActionsSheet(
     onOpenFloating: (SearchItem) -> Unit,
     onTogglePin: (SearchItem) -> Unit,
     onReplaceSlot: (() -> Unit)? = null,
-    onAddMorePinned: (() -> Unit)? = null
+    onAddMorePinned: (() -> Unit)? = null,
+    onEditTelegramMessage: ((SearchItem) -> Unit)? = null
 ) {
     if (item == null) return
 
@@ -3605,6 +3624,9 @@ private fun ItemActionsSheet(
     val canPin = !item.id.startsWith("store:")
     val isApp = item.type == ItemType.APP && !item.packageName.isNullOrBlank()
     val isContact = item.type == ItemType.CONTACT && !item.phoneNumber.isNullOrBlank()
+    val editableTelegram = remember(item.id, item.intent) {
+        if (item.id.startsWith("custom:")) TelegramLinks.extractEditableTarget(item.intent) else null
+    }
     var showGestures by remember(item.id) { mutableStateOf(false) }
 
     val telegramInstalled = remember(context) { TelegramLinks.isInstalled(context) }
@@ -3716,6 +3738,19 @@ private fun ItemActionsSheet(
                     icon = { Icon(if (pinned) Icons.Filled.Star else Icons.Filled.StarBorder, null, Modifier.size(22.dp)) },
                     label = if (pinned) "Desanclar" else "Anclar"
                 ) { onTogglePin(item) }
+            }
+
+            if (editableTelegram != null && onEditTelegramMessage != null) {
+                Spacer(Modifier.height(14.dp))
+                SheetGroup {
+                    SheetAction(
+                        icon = { Icon(painterResource(R.drawable.ic_telegram_chat), null) },
+                        label = "Editar mensaje de Telegram",
+                        supporting = editableTelegram.draftText?.let { "Actual: \"$it\"" }
+                            ?: "Configurar un mensaje predeterminado para @${editableTelegram.username}",
+                        onClick = { onEditTelegramMessage(item) }
+                    )
+                }
             }
 
             // Panel: reemplazar sugerencia frecuente o anclar más elementos

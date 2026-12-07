@@ -115,6 +115,7 @@ class MainActivity : ComponentActivity() {
                     onAddShortcut = { label, target ->
                         viewModel.addPinnedShortcut(label, target)
                     },
+                    onUpdateShortcut = viewModel::updateCustomShortcut,
                     onDeleteShortcut = viewModel::deleteCustomShortcut,
                     onTogglePanel = ::togglePanel,
                     onSideChange = ::changePanelSide,

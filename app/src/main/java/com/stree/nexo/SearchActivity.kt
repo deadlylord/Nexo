@@ -91,6 +91,7 @@ class SearchActivity : ComponentActivity() {
                         onMovePinned = viewModel::movePinned,
                         onOpenFloating = ::openInFloating,
                         onAddShortcut = viewModel::addCustomShortcut,
+                        onUpdateShortcut = viewModel::updateCustomShortcut,
                         onAddPinnedShortcut = viewModel::addPinnedShortcut,
                         onAddPinnedAtSlot = viewModel::addPinnedShortcutAtSlot,
                         onAssignSlot = viewModel::assignPinnedSlot,

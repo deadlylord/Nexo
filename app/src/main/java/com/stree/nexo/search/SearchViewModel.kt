@@ -147,6 +147,12 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             pinnedSlots = repository.pinnedSlots) }
     }
 
+    fun updateCustomShortcut(id: String, label: String, target: String) {
+        if (repository.updateCustomShortcut(id, label, target)) {
+            updateCustomItems()
+        }
+    }
+
     fun deleteCustomShortcut(id: String) {
         com.stree.nexo.widget.WidgetStore.remove(getApplication(), "custom:$id")
         repository.unpin("custom:$id")
