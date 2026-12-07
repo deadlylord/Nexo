@@ -51,6 +51,7 @@ internal fun PanelSurface(
     styleOverride: PanelStyle? = null,
     lightOverride: Boolean? = null,
     wrapHeight: Boolean = false,
+    minAlpha: Float = 0f,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val context = LocalContext.current
@@ -59,11 +60,12 @@ internal fun PanelSurface(
     val light = remember(revision, lightOverride) { lightOverride ?: Prefs.panelLightBackground(context) }
     val spec = remember(revision, style, light) { style.visualSpec(context, light = light) }
     val userOpacity = remember(revision) { Prefs.panelOpacity(context) }
-    val effectiveAlpha = if (style == PanelStyle.LIQUID_GLASS) {
+    val baseAlpha = if (style == PanelStyle.LIQUID_GLASS) {
         (spec.panelAlpha * (userOpacity / 0.88f)).coerceIn(0.08f, 0.92f)
     } else {
         userOpacity.coerceIn(0.15f, 1.0f)
     }
+    val effectiveAlpha = baseAlpha.coerceAtLeast(minAlpha.coerceIn(0f, 1f))
     val shape = remember { RoundedCornerShape(28.dp) }
     val isTranslucent = effectiveAlpha < 0.92f || (light && userOpacity < 0.98f)
     val elevation = if (isTranslucent) {

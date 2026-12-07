@@ -1333,8 +1333,12 @@ private fun FolderTileIcon(item: SearchItem, size: Dp, entrance: Float) {
     val spec = remember(revision, style, light) { style.visualSpec(context, light = light) }
     val shape = remember { RoundedCornerShape(11.dp) }
     val borderWidth = (spec.borderWidthDp * 0.85f).coerceIn(0.85f, 1.3f).dp
-    val bgAlpha = if (style == PanelStyle.LIQUID_GLASS) 0.54f else 0.92f
-    val sheenAlpha = if (style == PanelStyle.LIQUID_GLASS) 0.65f else 0.42f
+    val tileBackground = if (style == PanelStyle.LIQUID_GLASS) {
+        spec.surface.copy(alpha = 0.90f)
+    } else {
+        spec.surfaceVariant.copy(alpha = 0.96f)
+    }
+    val sheenAlpha = if (style == PanelStyle.LIQUID_GLASS) 0.28f else 0.20f
     val previewIcons = (item.icon as? FolderPreviewDrawable)?.previewIcons.orEmpty()
     val bitmaps = remember(item.id, previewIcons) {
         previewIcons.take(4).mapNotNull { drawable ->
@@ -1351,7 +1355,7 @@ private fun FolderTileIcon(item: SearchItem, size: Dp, entrance: Float) {
                 scaleY = scaleX
             }
             .clip(shape)
-            .background(spec.surfaceVariant.copy(alpha = bgAlpha))
+            .background(tileBackground)
             .background(brush = spec.sheenBrush, alpha = sheenAlpha)
             .border(width = borderWidth, brush = spec.borderBrush, shape = shape),
         contentAlignment = Alignment.Center
@@ -2223,7 +2227,8 @@ fun SearchPanel(
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
                     .widthIn(max = 360.dp),
-                wrapHeight = true
+                wrapHeight = true,
+                minAlpha = 0.92f
             ) {
                 Column(
                     modifier = Modifier

@@ -124,6 +124,9 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
     val telegramStart = if (isTelegramHandle) {
         uri?.getQueryParameter("start")?.trim()?.takeIf { it.isNotBlank() }
     } else null
+    val telegramText = if (isTelegramHandle) {
+        uri?.getQueryParameter("text")?.trim()?.takeIf { it.isNotBlank() }
+    } else null
     val number = when {
         isContact -> uri?.getQueryParameter("phone")?.trim()?.takeIf { it.isNotBlank() }
         isTelephone -> uri?.schemeSpecificPart?.trim()?.takeIf { it.isNotBlank() }
@@ -138,7 +141,9 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     } else if (isTelegramHandle) {
-        telegramUsername?.let { com.stree.nexo.search.TelegramLinks.intentForUsername(context, it, telegramStart) }
+        telegramUsername?.let {
+            com.stree.nexo.search.TelegramLinks.intentForUsername(context, it, telegramStart, telegramText)
+        }
     } else if (isPair) {
         Intent("com.stree.nexo.OPEN_PAIR", uri)
     } else if (isFolder) {
@@ -179,11 +184,15 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
     val isCallContact = isTelephone || (isContact && !isWhatsAppContact && !isTelegramContact)
     val telegramSubtitle = when {
         isTelegramHandle && telegramUsername != null -> {
-            if (com.stree.nexo.search.TelegramLinks.isBotUsername(telegramUsername)) {
+            val base = if (com.stree.nexo.search.TelegramLinks.isBotUsername(telegramUsername)) {
                 "@$telegramUsername · Bot de Telegram"
             } else {
                 "@$telegramUsername · Telegram"
             }
+            if (telegramText != null) {
+                val preview = telegramText.replace('\n', ' ').take(36)
+                "$base · \"$preview\""
+            } else base
         }
         isTelegramContact -> "Telegram · ${number.orEmpty()}"
         else -> null

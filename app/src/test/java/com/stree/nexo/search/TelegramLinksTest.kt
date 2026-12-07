@@ -47,10 +47,18 @@ class TelegramLinksTest {
     }
 
     @Test
+    fun parseTextParam_extractsAndDecodesOptionalDraftMessage() {
+        assertEquals("Hola mundo", TelegramLinks.parseTextParam("https://t.me/mi_bot?text=Hola%20mundo"))
+        assertEquals("/resumen hoy", TelegramLinks.parseTextParam("tg://resolve?domain=mi_bot&text=%2Fresumen+hoy"))
+        assertNull(TelegramLinks.parseTextParam("https://t.me/mi_bot"))
+        assertNull(TelegramLinks.parseTextParam("@mi_bot"))
+    }
+
+    @Test
     fun customShortcutStore_acceptsTelegramInternalAndExternalSchemes() {
         assertEquals(
-            "nexo-telegram://open?username=mi_bot",
-            CustomShortcutStore.normalizeTargetUrl("nexo-telegram://open?username=mi_bot")
+            "nexo-telegram://open?username=mi_bot&text=Hola",
+            CustomShortcutStore.normalizeTargetUrl("nexo-telegram://open?username=mi_bot&text=Hola")
         )
         assertEquals(
             "tg://resolve?domain=mi_bot",

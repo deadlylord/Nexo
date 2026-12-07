@@ -76,16 +76,31 @@ object TelegramLinks {
             ?.takeIf { it.isNotEmpty() && it.length <= 128 && !it.any(Char::isWhitespace) }
     }
 
+    /** Extrae y decodifica el parámetro opcional `text` si el enlace pegado lo incluye (ej. `t.me/mi_bot?text=hola`). */
+    fun parseTextParam(raw: String): String? {
+        val trimmed = raw.trim()
+        if ('?' !in trimmed) return null
+        val encoded = extractQueryParam(trimmed, "text") ?: return null
+        return runCatching {
+            java.net.URLDecoder.decode(encoded, "UTF-8").trim()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }?.take(1024)
+    }
+
     /** En Telegram los bots oficiales terminan en "bot" (más el bot oficial BotFather). */
     fun isBotUsername(username: String?): Boolean {
         val clean = username?.trim()?.removePrefix("@")?.lowercase(Locale.US) ?: return false
         return clean == "botfather" || (clean.length >= 4 && clean.endsWith("bot"))
     }
 
-    /** URI interna de Nexo para guardar un atajo de bot / @usuario de Telegram. */
-    fun targetForUsername(rawUsername: String, startParam: String? = null): String? {
+    /** URI interna de Nexo para guardar un atajo de bot / @usuario de Telegram con mensaje opcional. */
+    fun targetForUsername(
+        rawUsername: String,
+        startParam: String? = null,
+        draftText: String? = null
+    ): String? {
         val username = parseUsername(rawUsername) ?: return null
         val resolvedStart = startParam?.trim()?.takeIf { it.isNotEmpty() } ?: parseStartParam(rawUsername)
+        val resolvedText = draftText?.trim()?.takeIf { it.isNotEmpty() }?.take(1024) ?: parseTextParam(rawUsername)
         return Uri.Builder()
             .scheme("nexo-telegram")
             .authority("open")
@@ -94,15 +109,24 @@ object TelegramLinks {
                 if (!resolvedStart.isNullOrBlank()) {
                     appendQueryParameter("start", resolvedStart)
                 }
+                if (!resolvedText.isNullOrBlank()) {
+                    appendQueryParameter("text", resolvedText)
+                }
             }
             .build()
             .toString()
     }
 
     /** Intent directo a la app de Telegram para un bot o @usuario; respaldo a t.me. */
-    fun intentForUsername(context: Context, rawUsername: String, startParam: String? = null): Intent? {
+    fun intentForUsername(
+        context: Context,
+        rawUsername: String,
+        startParam: String? = null,
+        draftText: String? = null
+    ): Intent? {
         val username = parseUsername(rawUsername) ?: return null
         val resolvedStart = startParam?.trim()?.takeIf { it.isNotEmpty() } ?: parseStartParam(rawUsername)
+        val resolvedText = draftText?.trim()?.takeIf { it.isNotEmpty() }?.take(1024) ?: parseTextParam(rawUsername)
         val packageName = installedPackage(context)
 
         return if (packageName != null) {
@@ -112,11 +136,14 @@ object TelegramLinks {
                     if (!resolvedStart.isNullOrBlank()) {
                         appendQueryParameter("start", resolvedStart)
                     }
+                    if (!resolvedText.isNullOrBlank()) {
+                        appendQueryParameter("text", resolvedText)
+                    }
                 }
                 .build()
             Intent(Intent.ACTION_VIEW, uri).setPackage(packageName)
         } else {
-            Intent(Intent.ACTION_VIEW, webUriForUsername(username, resolvedStart))
+            Intent(Intent.ACTION_VIEW, webUriForUsername(username, resolvedStart, resolvedText))
         }
     }
 
@@ -155,7 +182,8 @@ object TelegramLinks {
         val domain = data.getQueryParameter("domain")?.trim()?.takeIf { usernamePattern.matches(it) }
         if (domain != null) {
             val start = data.getQueryParameter("start")?.trim()?.takeIf { it.isNotEmpty() }
-            return webUriForUsername(domain, start)
+            val text = data.getQueryParameter("text")?.trim()?.takeIf { it.isNotEmpty() }
+            return webUriForUsername(domain, start, text)
         }
         val phone = data.getQueryParameter("phone")?.filter(Char::isDigit)?.takeIf { it.length >= 7 }
         if (phone != null) {
@@ -164,7 +192,7 @@ object TelegramLinks {
         return null
     }
 
-    private fun webUriForUsername(username: String, startParam: String?): Uri =
+    private fun webUriForUsername(username: String, startParam: String?, draftText: String?): Uri =
         Uri.Builder()
             .scheme("https")
             .authority("t.me")
@@ -172,6 +200,9 @@ object TelegramLinks {
             .apply {
                 if (!startParam.isNullOrBlank()) {
                     appendQueryParameter("start", startParam)
+                }
+                if (!draftText.isNullOrBlank()) {
+                    appendQueryParameter("text", draftText)
                 }
             }
             .build()

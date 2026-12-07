@@ -50,10 +50,12 @@ internal fun TelegramShortcutDialog(
     var tab by remember { mutableStateOf(TelegramAddTab.BOT_OR_USER) }
     var rawInput by remember { mutableStateOf("") }
     var customLabel by remember { mutableStateOf("") }
+    var defaultMessage by remember { mutableStateOf("") }
     var contactFilter by remember { mutableStateOf("") }
 
     val parsedUsername = remember(rawInput) { TelegramLinks.parseUsername(rawInput) }
     val parsedStart = remember(rawInput) { TelegramLinks.parseStartParam(rawInput) }
+    val parsedText = remember(rawInput) { TelegramLinks.parseTextParam(rawInput) }
     val isBot = remember(parsedUsername) { TelegramLinks.isBotUsername(parsedUsername) }
 
     val filteredContacts = remember(contacts, contactFilter) {
@@ -112,10 +114,23 @@ internal fun TelegramShortcutDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedTextField(
+                            value = defaultMessage,
+                            onValueChange = { defaultMessage = it },
+                            label = { Text("Mensaje predeterminado (opcional)") },
+                            placeholder = { Text(parsedText ?: "Ej. /resumen o Hola") },
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                         if (parsedUsername != null) {
                             val kindText = if (isBot) "Bot de Telegram" else "Usuario / canal de Telegram"
+                            val effectiveMsg = defaultMessage.trim().ifBlank { parsedText.orEmpty() }
                             Text(
-                                text = "@$parsedUsername · $kindText",
+                                text = if (effectiveMsg.isNotEmpty()) {
+                                    "@$parsedUsername · $kindText · Abre con el mensaje listo para enviar"
+                                } else {
+                                    "@$parsedUsername · $kindText"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = Color(0xFF26A5E4)
@@ -128,7 +143,7 @@ internal fun TelegramShortcutDialog(
                             )
                         } else {
                             Text(
-                                text = "Copia el @usuario o enlace del bot desde Telegram y pégalo aquí para anclarlo al panel.",
+                                text = "Pega el @usuario o enlace del bot y, si quieres, un mensaje predeterminado para abrir el chat listo para enviar.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -195,7 +210,8 @@ internal fun TelegramShortcutDialog(
                     enabled = parsedUsername != null,
                     onClick = {
                         val username = parsedUsername ?: return@TextButton
-                        val target = TelegramLinks.targetForUsername(username, parsedStart)
+                        val resolvedText = defaultMessage.trim().ifBlank { parsedText }
+                        val target = TelegramLinks.targetForUsername(username, parsedStart, resolvedText)
                             ?: return@TextButton
                         val label = customLabel.trim().ifBlank { username }
                         onAdd(label, target)
