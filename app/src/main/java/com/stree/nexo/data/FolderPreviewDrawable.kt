@@ -7,7 +7,8 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 
 class FolderPreviewDrawable(icons: List<Drawable>) : Drawable() {
-    private val children = icons.take(4).map { it.constantState?.newDrawable()?.mutate() ?: it }
+    val previewIcons: List<Drawable> = icons.take(4).map { it.constantState?.newDrawable()?.mutate() ?: it }
+    private val children get() = previewIcons
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF34465A.toInt() }
     override fun draw(canvas: Canvas) {
         val width = bounds.width().toFloat()

@@ -217,8 +217,14 @@ import com.stree.nexo.data.ContactPhotos
 import com.stree.nexo.WidgetPickerActivity
 import com.stree.nexo.widget.WidgetStore
 import com.stree.nexo.panel.EdgePanelService
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.stree.nexo.data.FolderPreviewDrawable
 import com.stree.nexo.data.ItemType
 import com.stree.nexo.data.PanelSide
+import com.stree.nexo.data.PanelStyle
 import com.stree.nexo.data.Prefs
 import com.stree.nexo.data.SearchItem
 import com.stree.nexo.data.SearchUiState
@@ -1276,6 +1282,11 @@ internal fun ItemIcon(item: SearchItem, size: Dp = 38.dp) {
         value = item.photoUri?.let { uri -> withContext(Dispatchers.IO) { ContactPhotos.load(context, uri) } }
     }
 
+    if (item.intent?.data?.scheme == "nexo-folder") {
+        FolderTileIcon(item = item, size = size, entrance = entrance)
+        return
+    }
+
     Box(
         modifier = Modifier
             .size(size)
@@ -1309,6 +1320,86 @@ internal fun ItemIcon(item: SearchItem, size: Dp = 38.dp) {
             }
         } else {
             FallbackIcon(item)
+        }
+    }
+}
+
+@Composable
+private fun FolderTileIcon(item: SearchItem, size: Dp, entrance: Float) {
+    val context = LocalContext.current
+    val revision = Prefs.themeRevision
+    val style = remember(revision) { Prefs.panelStyle(context) }
+    val light = remember(revision) { Prefs.panelLightBackground(context) }
+    val spec = remember(revision, style, light) { style.visualSpec(context, light = light) }
+    val shape = remember { RoundedCornerShape(11.dp) }
+    val borderWidth = (spec.borderWidthDp * 0.85f).coerceIn(0.85f, 1.3f).dp
+    val bgAlpha = if (style == PanelStyle.LIQUID_GLASS) 0.54f else 0.92f
+    val sheenAlpha = if (style == PanelStyle.LIQUID_GLASS) 0.65f else 0.42f
+    val previewIcons = (item.icon as? FolderPreviewDrawable)?.previewIcons.orEmpty()
+    val bitmaps = remember(item.id, previewIcons) {
+        previewIcons.take(4).mapNotNull { drawable ->
+            runCatching { drawable.toBitmap(48, 48).asImageBitmap() }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(size)
+            .graphicsLayer {
+                alpha = 0.72f + 0.28f * entrance
+                scaleX = 0.95f + 0.05f * entrance
+                scaleY = scaleX
+            }
+            .clip(shape)
+            .background(spec.surfaceVariant.copy(alpha = bgAlpha))
+            .background(brush = spec.sheenBrush, alpha = sheenAlpha)
+            .border(width = borderWidth, brush = spec.borderBrush, shape = shape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmaps.isEmpty()) {
+            Icon(
+                imageVector = Icons.Filled.Folder,
+                contentDescription = item.title,
+                tint = spec.primary,
+                modifier = Modifier.size(size * 0.56f)
+            )
+        } else {
+            val pad = (size * 0.11f).coerceAtLeast(3.dp)
+            val gap = (size * 0.07f).coerceAtLeast(2.dp)
+            val miniShape = remember { RoundedCornerShape(22) }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(pad),
+                verticalArrangement = Arrangement.spacedBy(gap)
+            ) {
+                for (row in 0..1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
+                        for (col in 0..1) {
+                            val idx = row * 2 + col
+                            val bmp = bitmaps.getOrNull(idx)
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(miniShape),
+                                    contentScale = ContentScale.Fit
+                                )
+                            } else {
+                                Spacer(Modifier.weight(1f).fillMaxHeight())
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2120,22 +2211,96 @@ fun SearchPanel(
         val appsByPackage = remember(state.allItems) {
             state.allItems.filter { it.type == ItemType.APP }.associateBy { it.packageName }
         }
-        val apps = packages.mapNotNull { appsByPackage[it] }
-        AlertDialog(
+        val apps = remember(packages, appsByPackage) {
+            packages.mapNotNull { appsByPackage[it] }
+        }
+        Dialog(
             onDismissRequest = { openFolder = null },
-            title = { Text(folder.title) },
-            text = {
-                LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.height(300.dp)) {
-                    items(apps, key = { it.id }, contentType = { "folder_app_tile" }) { app ->
-                        ResultTile(app, false, true, onClick = {
-                            openFolder = null
-                            onItemClick(app)
-                        }, onDoubleClick = null, onLongClick = null)
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            PanelSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .widthIn(max = 360.dp),
+                wrapHeight = true
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp, bottom = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 18.dp, end = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        ItemIcon(folder, size = 28.dp)
+                        Text(
+                            text = folder.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { openFolder = null },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Cerrar",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                    )
+                    if (apps.isEmpty()) {
+                        Text(
+                            text = "Carpeta vacía",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 28.dp),
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 104.dp, max = 320.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(apps, key = { it.id }, contentType = { "folder_app_tile" }) { app ->
+                                ResultTile(
+                                    item = app,
+                                    pinned = false,
+                                    showLabel = true,
+                                    onClick = {
+                                        openFolder = null
+                                        onItemClick(app)
+                                    },
+                                    onDoubleClick = null,
+                                    onLongClick = null
+                                )
+                            }
+                        }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { openFolder = null }) { Text("Cerrar") } }
-        )
+            }
+        }
     }
 }
 
