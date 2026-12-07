@@ -131,6 +131,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
@@ -227,6 +228,7 @@ import com.stree.nexo.media.MediaControlService
 import com.stree.nexo.media.OpenMusicResult
 import com.stree.nexo.search.ItemLauncher
 import com.stree.nexo.search.AiLauncher
+import com.stree.nexo.search.TelegramLinks
 import com.stree.nexo.search.WhatsAppLinks
 import androidx.compose.runtime.snapshotFlow
 import com.stree.nexo.ui.theme.visualSpec
@@ -953,11 +955,30 @@ private fun SearchItem.showsAsTile(): Boolean = when (type) {
     ItemType.CUSTOM -> !id.startsWith("web:") && !id.startsWith("store:")
 }
 
-/** Atajos que representan a una persona (llamada o chat de WhatsApp). */
-private fun SearchItem.isPersonShortcut(): Boolean =
+/** Atajos que abren un chat directo de WhatsApp. */
+private fun SearchItem.isWhatsAppShortcut(): Boolean =
     subtitle.contains("wa.me", ignoreCase = true) ||
         intent?.data?.host.equals("wa.me", ignoreCase = true) ||
         intent?.data?.scheme.equals("whatsapp", ignoreCase = true)
+
+/** Atajos que abren un chat, bot o canal de Telegram. */
+private fun SearchItem.isTelegramShortcut(): Boolean {
+    val data = intent?.data
+    val host = data?.host?.lowercase()
+    return data?.scheme.equals("tg", ignoreCase = true) ||
+        host == "t.me" || host == "telegram.me" || host == "telegram.dog" ||
+        subtitle.contains("Telegram", ignoreCase = true)
+}
+
+private fun SearchItem.isTelegramBotShortcut(): Boolean {
+    if (!isTelegramShortcut()) return false
+    val domain = intent?.data?.getQueryParameter("domain")
+    return TelegramLinks.isBotUsername(domain) || subtitle.contains("Bot de Telegram", ignoreCase = true)
+}
+
+/** Atajos que representan a una persona o chat (llamada, WhatsApp o Telegram). */
+private fun SearchItem.isPersonShortcut(): Boolean =
+    isWhatsAppShortcut() || isTelegramShortcut()
 
 @Composable
 private fun SectionHeader(title: String, side: PanelSide = PanelSide.START) {
@@ -982,6 +1003,7 @@ private fun ContactResultRow(
     onActions: () -> Unit
 ) {
     val context = LocalContext.current
+    val telegramInstalled = remember(context) { TelegramLinks.isInstalled(context) }
     Row(
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -1038,6 +1060,26 @@ private fun ContactResultRow(
                 contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.ic_whatsapp_chat),
                     "WhatsApp a ${item.title}", tint = Color.White, modifier = Modifier.size(25.dp))
+            }
+        }
+        if (telegramInstalled) {
+            IconButton(onClick = {
+                val chatItem = TelegramLinks.directChatItem(context, item)
+                if (chatItem != null) {
+                    onOpenWhatsApp(chatItem)
+                } else {
+                    Toast.makeText(
+                        context,
+                        "No se pudo interpretar el número de ${item.title}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }) {
+                Box(Modifier.size(32.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFF26A5E4)),
+                    contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_telegram_chat),
+                        "Telegram a ${item.title}", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
             }
         }
         IconButton(onClick = onCall) {
@@ -1164,18 +1206,35 @@ private fun ResultTile(
                 }
             }
             if (item.type == ItemType.CONTACT || item.isPersonShortcut()) {
-                val whatsapp = item.isPersonShortcut()
+                val whatsapp = item.isWhatsAppShortcut()
+                val telegram = item.isTelegramShortcut()
+                val badgeBg = when {
+                    whatsapp -> Color(0xFF128C46)
+                    telegram -> Color(0xFF26A5E4)
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                val badgeRes = when {
+                    whatsapp -> R.drawable.ic_whatsapp_chat
+                    telegram -> R.drawable.ic_telegram_chat
+                    else -> R.drawable.ic_phone
+                }
+                val badgeDesc = when {
+                    whatsapp -> "WhatsApp"
+                    telegram -> "Telegram"
+                    else -> "Teléfono"
+                }
+                val badgeTint = if (whatsapp || telegram) Color.White else MaterialTheme.colorScheme.onPrimary
                 Box(
                     Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)
                         .size(17.dp).clip(CircleShape)
-                        .background(if (whatsapp) Color(0xFF128C46) else MaterialTheme.colorScheme.primary),
+                        .background(badgeBg),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        painterResource(if (whatsapp) R.drawable.ic_whatsapp_chat else R.drawable.ic_phone),
-                        if (whatsapp) "WhatsApp" else "Teléfono",
-                        tint = if (whatsapp) Color.White else MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(12.dp)
+                        painterResource(badgeRes),
+                        badgeDesc,
+                        tint = badgeTint,
+                        modifier = Modifier.size(if (telegram) 10.dp else 12.dp)
                     )
                 }
             }
@@ -1272,6 +1331,33 @@ private fun FallbackIcon(item: SearchItem) {
                 tint = tint,
                 modifier = Modifier.size(22.dp)
             )
+        }
+        return
+    }
+
+    if (item.isTelegramShortcut()) {
+        val telegramBlue = Color(0xFF26A5E4)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(telegramBlue.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (item.isTelegramBotShortcut()) {
+                Icon(
+                    imageVector = Icons.Rounded.SmartToy,
+                    contentDescription = null,
+                    tint = telegramBlue,
+                    modifier = Modifier.size(22.dp)
+                )
+            } else {
+                Icon(
+                    painter = painterResource(R.drawable.ic_telegram_chat),
+                    contentDescription = null,
+                    tint = telegramBlue,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
         }
         return
     }
@@ -2756,6 +2842,7 @@ private fun ContactsPage(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val collator = remember { Collator.getInstance() }
+    val telegramInstalled = remember(context) { TelegramLinks.isInstalled(context) }
     val contacts = remember(state.allItems) {
         state.allItems
             .filter { it.type == ItemType.CONTACT && !it.id.startsWith("custom:") }
@@ -2793,7 +2880,11 @@ private fun ContactsPage(
             )
         }
         Text(
-            text = "Toca uno para llamar, abrir WhatsApp o anclarlo al panel.",
+            text = if (telegramInstalled) {
+                "Toca uno para llamar, abrir WhatsApp/Telegram o anclarlo al panel."
+            } else {
+                "Toca uno para llamar, abrir WhatsApp o anclarlo al panel."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
@@ -2833,7 +2924,10 @@ private fun ContactsPage(
                             onCall = { onCall(contact) },
                             onChat = {
                                 WhatsAppLinks.directChatItem(context, contact)?.let(onOpenWhatsApp)
-                            }
+                            },
+                            onTelegram = if (telegramInstalled) {
+                                { TelegramLinks.directChatItem(context, contact)?.let(onOpenWhatsApp) }
+                            } else null
                         )
                     }
                 }
@@ -2867,7 +2961,8 @@ private fun ContactListRow(
     pinned: Boolean,
     onClick: () -> Unit,
     onCall: () -> Unit,
-    onChat: () -> Unit
+    onChat: () -> Unit,
+    onTelegram: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -2905,6 +3000,11 @@ private fun ContactListRow(
         }
         IconButton(onClick = onChat, modifier = Modifier.size(28.dp)) {
             Icon(painterResource(R.drawable.ic_whatsapp_chat), "Escribir por WhatsApp", tint = Color(0xFF25D366), modifier = Modifier.size(20.dp))
+        }
+        if (onTelegram != null) {
+            IconButton(onClick = onTelegram, modifier = Modifier.size(28.dp)) {
+                Icon(painterResource(R.drawable.ic_telegram_chat), "Escribir por Telegram", tint = Color(0xFF26A5E4), modifier = Modifier.size(18.dp))
+            }
         }
         IconButton(onClick = onCall, modifier = Modifier.size(28.dp)) {
             Icon(painterResource(R.drawable.ic_phone), "Llamar", modifier = Modifier.size(19.dp))
@@ -3129,7 +3229,7 @@ private fun quickSettingLabel(title: String): String = when (title) {
 }
 
 private enum class PanelAddKind {
-    MENU, APP, CONTACT, SETTING, PAIR, FOLDER, WEB, WHATSAPP
+    MENU, APP, CONTACT, SETTING, PAIR, FOLDER, WEB, WHATSAPP, TELEGRAM
 }
 
 @Composable
@@ -3166,6 +3266,7 @@ private fun PanelAddDialogs(
                     PanelAddRow(Icons.Filled.Folder, "Carpeta") { onKindChange(PanelAddKind.FOLDER) }
                     PanelAddRow(Icons.Filled.Language, "Enlace o página web") { onKindChange(PanelAddKind.WEB) }
                     PanelAddRow(Icons.AutoMirrored.Filled.Chat, "WhatsApp a contacto") { onKindChange(PanelAddKind.WHATSAPP) }
+                    PanelAddRow(Icons.AutoMirrored.Filled.Chat, "Telegram (bot o contacto)") { onKindChange(PanelAddKind.TELEGRAM) }
                 }
             },
             confirmButton = {},
@@ -3203,6 +3304,12 @@ private fun PanelAddDialogs(
         PanelAddKind.WHATSAPP -> ContactShortcutPicker(
             contacts = contacts,
             whatsapp = true,
+            onDismiss = { onKindChange(null) },
+            onAdd = onAddPinned
+        )
+
+        PanelAddKind.TELEGRAM -> TelegramShortcutDialog(
+            contacts = contacts,
             onDismiss = { onKindChange(null) },
             onAdd = onAddPinned
         )
@@ -3330,8 +3437,18 @@ private fun ItemActionsSheet(
     val isContact = item.type == ItemType.CONTACT && !item.phoneNumber.isNullOrBlank()
     var showGestures by remember(item.id) { mutableStateOf(false) }
 
+    val telegramInstalled = remember(context) { TelegramLinks.isInstalled(context) }
+
     fun addContactShortcut(whatsapp: Boolean) {
         val target = ContactShortcuts.target(context, item, whatsapp)
+        if (target != null) {
+            onAddShortcut(item.title, target)
+            onDismiss()
+        } else Toast.makeText(context, "No se pudo interpretar este número", Toast.LENGTH_SHORT).show()
+    }
+
+    fun addTelegramContactShortcut() {
+        val target = ContactShortcuts.telegramTarget(context, item)
         if (target != null) {
             onAddShortcut(item.title, target)
             onDismiss()
@@ -3469,6 +3586,19 @@ private fun ItemActionsSheet(
                         label = "Añadir atajo de WhatsApp",
                         supporting = "Lo ancla al panel"
                     ) { addContactShortcut(true) }
+                    if (telegramInstalled) {
+                        SheetDivider()
+                        SheetAction(
+                            icon = { Icon(painterResource(R.drawable.ic_telegram_chat), null) },
+                            label = "Escribir por Telegram"
+                        ) { TelegramLinks.directChatItem(context, item)?.let(onOpen) }
+                        SheetDivider()
+                        SheetAction(
+                            icon = { Icon(painterResource(R.drawable.ic_telegram_chat), null) },
+                            label = "Añadir atajo de Telegram",
+                            supporting = "Lo ancla al panel"
+                        ) { addTelegramContactShortcut() }
+                    }
                     SheetDivider()
                     SheetAction(
                         icon = { Icon(painterResource(R.drawable.ic_phone), null) },

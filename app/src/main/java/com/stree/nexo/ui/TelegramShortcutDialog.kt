@@ -1,0 +1,212 @@
+package com.stree.nexo.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.stree.nexo.R
+import com.stree.nexo.data.ContactShortcuts
+import com.stree.nexo.data.SearchItem
+import com.stree.nexo.search.TelegramLinks
+
+private enum class TelegramAddTab {
+    BOT_OR_USER,
+    CONTACT
+}
+
+@Composable
+internal fun TelegramShortcutDialog(
+    contacts: List<SearchItem>,
+    onDismiss: () -> Unit,
+    onAdd: (label: String, target: String) -> Unit
+) {
+    val context = LocalContext.current
+    var tab by remember { mutableStateOf(TelegramAddTab.BOT_OR_USER) }
+    var rawInput by remember { mutableStateOf("") }
+    var customLabel by remember { mutableStateOf("") }
+    var contactFilter by remember { mutableStateOf("") }
+
+    val parsedUsername = remember(rawInput) { TelegramLinks.parseUsername(rawInput) }
+    val parsedStart = remember(rawInput) { TelegramLinks.parseStartParam(rawInput) }
+    val isBot = remember(parsedUsername) { TelegramLinks.isBotUsername(parsedUsername) }
+
+    val filteredContacts = remember(contacts, contactFilter) {
+        val q = contactFilter.trim()
+        if (q.isEmpty()) contacts else contacts.filter {
+            it.title.contains(q, ignoreCase = true) || it.phoneNumber.orEmpty().contains(q)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                painter = painterResource(R.drawable.ic_telegram_chat),
+                contentDescription = null,
+                tint = Color(0xFF26A5E4),
+                modifier = Modifier.size(26.dp)
+            )
+        },
+        title = { Text("Atajo de Telegram") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = tab == TelegramAddTab.BOT_OR_USER,
+                        onClick = { tab = TelegramAddTab.BOT_OR_USER },
+                        label = { Text("Bot / @usuario") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = tab == TelegramAddTab.CONTACT,
+                        onClick = { tab = TelegramAddTab.CONTACT },
+                        label = { Text("Contacto") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                when (tab) {
+                    TelegramAddTab.BOT_OR_USER -> {
+                        OutlinedTextField(
+                            value = rawInput,
+                            onValueChange = { rawInput = it },
+                            label = { Text("@usuario o enlace t.me") },
+                            placeholder = { Text("@mi_bot o t.me/mi_bot") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = customLabel,
+                            onValueChange = { customLabel = it },
+                            label = { Text("Nombre en el panel (opcional)") },
+                            placeholder = { Text(parsedUsername ?: "Ej. Mi Bot") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (parsedUsername != null) {
+                            val kindText = if (isBot) "Bot de Telegram" else "Usuario / canal de Telegram"
+                            Text(
+                                text = "@$parsedUsername · $kindText",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF26A5E4)
+                            )
+                        } else if (rawInput.isNotBlank()) {
+                            Text(
+                                text = "Ingresa un @usuario válido (mínimo 4 caracteres) o un enlace t.me/...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else {
+                            Text(
+                                text = "Copia el @usuario o enlace del bot desde Telegram y pégalo aquí para anclarlo al panel.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    TelegramAddTab.CONTACT -> {
+                        OutlinedTextField(
+                            value = contactFilter,
+                            onValueChange = { contactFilter = it },
+                            label = { Text("Buscar contacto") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (filteredContacts.isEmpty()) {
+                            Text(
+                                text = "No hay contactos disponibles.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            LazyColumn(Modifier.height(260.dp)) {
+                                items(filteredContacts, key = { it.id }) { contact ->
+                                    TextButton(
+                                        onClick = {
+                                            val target = ContactShortcuts.telegramTarget(context, contact)
+                                                ?: return@TextButton
+                                            onAdd(contact.title, target)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ItemIcon(contact, 36.dp)
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    text = contact.title,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = contact.phoneNumber.orEmpty(),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (tab == TelegramAddTab.BOT_OR_USER) {
+                TextButton(
+                    enabled = parsedUsername != null,
+                    onClick = {
+                        val username = parsedUsername ?: return@TextButton
+                        val target = TelegramLinks.targetForUsername(username, parsedStart)
+                            ?: return@TextButton
+                        val label = customLabel.trim().ifBlank { username }
+                        onAdd(label, target)
+                    }
+                ) {
+                    Text("Añadir")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}

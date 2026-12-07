@@ -14,4 +14,14 @@ object ContactShortcuts {
             .appendQueryParameter("photo", contact.photoUri.orEmpty())
             .build().toString()
     }
+
+    fun telegramTarget(context: Context, contact: SearchItem): String? {
+        val number = contact.phoneNumber?.takeIf { it.isNotBlank() } ?: return null
+        val phone = WhatsAppLinks.e164(context, number) ?: return null
+        return Uri.Builder().scheme("nexo-contact").authority("open")
+            .appendQueryParameter("action", "telegram")
+            .appendQueryParameter("phone", phone)
+            .appendQueryParameter("photo", contact.photoUri.orEmpty())
+            .build().toString()
+    }
 }

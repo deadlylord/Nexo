@@ -298,12 +298,21 @@ object ItemLauncher {
                     true
                 }.getOrDefault(false)
             }
-            // Si la app elegida (p. ej. WhatsApp) no acepta el enlace directo,
-            // se reintenta sin paquete para que lo resuelva el navegador.
-            if (base.`package` == null) return false
-            base.`package` = null
+            // Si la app elegida (p. ej. WhatsApp o Telegram) no acepta el enlace directo,
+            // se reintenta sin paquete y, para tg://, con el enlace web oficial t.me.
+            if (base.`package` != null) {
+                base.`package` = null
+                val reopened = runCatching {
+                    context.startActivity(base)
+                    true
+                }.getOrDefault(false)
+                if (reopened) return true
+            }
+            val telegramWeb = TelegramLinks.fallbackWebUri(base) ?: return false
             runCatching {
-                context.startActivity(base)
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, telegramWeb).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
                 true
             }.getOrDefault(false)
         }

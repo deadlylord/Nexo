@@ -58,6 +58,7 @@ import com.stree.nexo.data.Haptics
 import com.stree.nexo.data.ItemType
 import com.stree.nexo.data.SearchItem
 import com.stree.nexo.search.SearchEngine
+import com.stree.nexo.search.TelegramLinks
 import com.stree.nexo.search.WhatsAppLinks
 
 /**
@@ -195,6 +196,10 @@ internal fun SpotlightContactSheet(
     val whatsAppIntent = remember(phone) {
         phone.takeIf { it.isNotBlank() }?.let { WhatsAppLinks.intent(context, it) }
     }
+    val telegramInstalled = remember(context) { TelegramLinks.isInstalled(context) }
+    val telegramIntent = remember(phone, telegramInstalled) {
+        if (telegramInstalled && phone.isNotBlank()) TelegramLinks.intentForPhone(context, phone) else null
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -261,10 +266,10 @@ internal fun SpotlightContactSheet(
 
                 Spacer(Modifier.height(16.dp))
 
-                // Acciones rápidas principales: Llamar, WhatsApp, Mensaje SMS
+                // Acciones rápidas principales: Llamar, WhatsApp, Telegram (si está instalado), Mensaje SMS
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ContactQuickActionTile(
                         icon = Icons.Filled.Call,
@@ -297,6 +302,38 @@ internal fun SpotlightContactSheet(
                         }
                         onDismiss()
                         onActionCompleted()
+                    }
+                    if (telegramInstalled) {
+                        ContactQuickActionTile(
+                            icon = Icons.AutoMirrored.Filled.Chat,
+                            label = "Telegram",
+                            accent = Color(0xFF26A5E4),
+                            textColor = primaryTextColor,
+                            borderColor = borderColor,
+                            enabled = telegramIntent != null,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val intent = telegramIntent ?: return@ContactQuickActionTile
+                            Haptics.perform(context)
+                            val opened = runCatching {
+                                context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                true
+                            }.getOrDefault(false)
+                            if (!opened) {
+                                val fallback = TelegramLinks.fallbackWebUri(intent)
+                                if (fallback == null || runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, fallback)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }.isFailure
+                                ) {
+                                    Toast.makeText(context, "No se pudo abrir Telegram", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            onDismiss()
+                            onActionCompleted()
+                        }
                     }
                     ContactQuickActionTile(
                         icon = Icons.AutoMirrored.Filled.Message,

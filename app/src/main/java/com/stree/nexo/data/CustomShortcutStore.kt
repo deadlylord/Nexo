@@ -60,8 +60,8 @@ class CustomShortcutStore(context: Context) {
     private fun normalizeTarget(target: String): String = normalizeTargetUrl(target)
 
     companion object {
-        private val SAFE_EXTERNAL_SCHEMES = setOf("https", "http", "mailto", "tel", "spotify", "geo")
-        private val INTERNAL_SCHEMES = setOf("nexo-pair", "nexo-folder", "nexo-app", "nexo-contact")
+        private val SAFE_EXTERNAL_SCHEMES = setOf("https", "http", "mailto", "tel", "spotify", "geo", "tg")
+        private val INTERNAL_SCHEMES = setOf("nexo-pair", "nexo-folder", "nexo-app", "nexo-contact", "nexo-telegram")
         private val EXPLICIT_SCHEME_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):")
 
         internal fun normalizeTargetUrl(target: String): String {

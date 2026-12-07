@@ -114,7 +114,16 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
     val isAppShortcut = uri?.scheme == "nexo-app"
     val isTelephone = uri?.scheme == "tel"
     val isContact = uri?.scheme == "nexo-contact" && uri.isHierarchical
-    val isWhatsAppContact = isContact && uri?.getQueryParameter("action") == "whatsapp"
+    val contactAction = if (isContact) uri?.getQueryParameter("action") else null
+    val isWhatsAppContact = contactAction == "whatsapp"
+    val isTelegramContact = contactAction == "telegram"
+    val isTelegramHandle = uri?.scheme == "nexo-telegram" && uri.isHierarchical
+    val telegramUsername = if (isTelegramHandle) {
+        uri?.getQueryParameter("username")?.trim()?.takeIf { it.isNotBlank() }
+    } else null
+    val telegramStart = if (isTelegramHandle) {
+        uri?.getQueryParameter("start")?.trim()?.takeIf { it.isNotBlank() }
+    } else null
     val number = when {
         isContact -> uri?.getQueryParameter("phone")?.trim()?.takeIf { it.isNotBlank() }
         isTelephone -> uri?.schemeSpecificPart?.trim()?.takeIf { it.isNotBlank() }
@@ -124,9 +133,12 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
         when {
             number == null -> null
             isWhatsAppContact -> com.stree.nexo.search.WhatsAppLinks.intent(context, number)
+            isTelegramContact -> com.stree.nexo.search.TelegramLinks.intentForPhone(context, number)
             else -> Intent(Intent.ACTION_CALL, Uri.fromParts("tel", number, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+    } else if (isTelegramHandle) {
+        telegramUsername?.let { com.stree.nexo.search.TelegramLinks.intentForUsername(context, it, telegramStart) }
     } else if (isPair) {
         Intent("com.stree.nexo.OPEN_PAIR", uri)
     } else if (isFolder) {
@@ -164,6 +176,19 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
         }
     } else null
 
+    val isCallContact = isTelephone || (isContact && !isWhatsAppContact && !isTelegramContact)
+    val telegramSubtitle = when {
+        isTelegramHandle && telegramUsername != null -> {
+            if (com.stree.nexo.search.TelegramLinks.isBotUsername(telegramUsername)) {
+                "@$telegramUsername · Bot de Telegram"
+            } else {
+                "@$telegramUsername · Telegram"
+            }
+        }
+        isTelegramContact -> "Telegram · ${number.orEmpty()}"
+        else -> null
+    }
+
     return SearchItem(
         id = "custom:$id",
         title = label,
@@ -171,12 +196,27 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
             isPair -> "Pareja de apps · Pantalla dividida"
             isFolder -> "Carpeta de aplicaciones"
             isAppShortcut -> "Aplicación"
+            telegramSubtitle != null -> telegramSubtitle
             isTelephone -> number.orEmpty()
             isContact -> number.orEmpty()
             else -> target
         },
-        type = if (isTelephone || (isContact && !isWhatsAppContact)) ItemType.CONTACT else ItemType.CUSTOM,
-        keywords = "$label $target",
+        type = if (isCallContact) ItemType.CONTACT else ItemType.CUSTOM,
+        keywords = buildString {
+            append(label)
+            append(' ')
+            append(target)
+            if (isTelegramHandle && telegramUsername != null) {
+                append(" telegram @")
+                append(telegramUsername)
+                if (com.stree.nexo.search.TelegramLinks.isBotUsername(telegramUsername)) {
+                    append(" bot")
+                }
+            } else if (isTelegramContact) {
+                append(" telegram ")
+                append(number.orEmpty())
+            }
+        },
         icon = icon,
         intent = intent,
         phoneNumber = number,

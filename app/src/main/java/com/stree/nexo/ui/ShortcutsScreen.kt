@@ -66,6 +66,7 @@ fun ShortcutsScreen(
     var showDialog by remember { mutableStateOf(false) }
     var showPairDialog by remember { mutableStateOf(false) }
     var showWhatsAppDialog by remember { mutableStateOf(false) }
+    var showTelegramDialog by remember { mutableStateOf(false) }
     var showAppDialog by remember { mutableStateOf(false) }
     var showFolderDialog by remember { mutableStateOf(false) }
     var showContactDialog by remember { mutableStateOf(false) }
@@ -186,6 +187,9 @@ fun ShortcutsScreen(
                 AddMenuItem(Icons.AutoMirrored.Filled.Chat, "WhatsApp a contacto") {
                     showAddMenu = false; showWhatsAppDialog = true
                 }
+                AddMenuItem(Icons.AutoMirrored.Filled.Chat, "Telegram (bot o contacto)") {
+                    showAddMenu = false; showTelegramDialog = true
+                }
             }
             FloatingActionButton(
                 onClick = { showAddMenu = true },
@@ -223,6 +227,16 @@ fun ShortcutsScreen(
             onAdd = { label, target ->
                 onAdd(label, target)
                 showWhatsAppDialog = false
+            }
+        )
+    }
+    if (showTelegramDialog) {
+        TelegramShortcutDialog(
+            contacts = contacts,
+            onDismiss = { showTelegramDialog = false },
+            onAdd = { label, target ->
+                onAdd(label, target)
+                showTelegramDialog = false
             }
         )
     }
