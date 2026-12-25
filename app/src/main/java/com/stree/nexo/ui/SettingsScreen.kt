@@ -1017,6 +1017,7 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
     var themePanelsOnly by remember { mutableStateOf(Prefs.themePanelsOnly(context)) }
     var dynamicColor by remember { mutableStateOf(Prefs.appDynamicColor(context)) }
     var animateIcons by remember { mutableStateOf(Prefs.animatePanelIcons(context)) }
+    var oneHandScroll by remember { mutableStateOf(Prefs.panelOneHandScroll(context)) }
     var spotlightOpacity by remember { mutableFloatStateOf(Prefs.spotlightOpacity(context)) }
     var panelOpacity by remember { mutableFloatStateOf(Prefs.panelOpacity(context)) }
     var backdropBlur by remember { mutableFloatStateOf(Prefs.backdropBlurRadius(context).toFloat()) }
@@ -1195,6 +1196,17 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
             onCheckedChange = {
                 animateIcons = it
                 Prefs.setAnimatePanelIcons(context, it)
+            }
+        )
+
+        SectionDivider()
+        SwitchRow(
+            title = "Deslizar para acercar iconos (una mano)",
+            subtitle = "Desliza hacia abajo o hacia el borde para acercar iconos al pulgar y mostrar más apps frecuentes",
+            checked = oneHandScroll,
+            onCheckedChange = {
+                oneHandScroll = it
+                Prefs.setPanelOneHandScroll(context, it)
             }
         )
 

@@ -27,13 +27,17 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -88,9 +92,12 @@ import com.stree.nexo.data.PanelPage
 import com.stree.nexo.panel.SplitScreenService
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -127,6 +134,7 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Shield
@@ -155,7 +163,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
@@ -165,6 +177,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
@@ -188,7 +201,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -201,6 +217,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -501,7 +518,9 @@ fun SearchBody(
     listMode: Boolean = false,
     wrapHeight: Boolean = false,
     minFillSlots: Int = 0,
-    onItemLongClickAtSlot: ((SearchItem, Int?) -> Unit)? = null
+    onItemLongClickAtSlot: ((SearchItem, Int?) -> Unit)? = null,
+    externalShowEmptySlots: Boolean? = null,
+    onExternalShowEmptySlotsChange: ((Boolean) -> Unit)? = null
 ) {
     when {
         state.loading && state.allItems.isEmpty() -> {
@@ -534,7 +553,13 @@ fun SearchBody(
             val gridState = rememberLazyGridState()
             val context = LocalContext.current
 
-            var showEmptySlots by remember { mutableStateOf(false) }
+            var internalShowEmptySlots by remember { mutableStateOf(false) }
+            val showEmptySlots = externalShowEmptySlots ?: internalShowEmptySlots
+            val toggleEmptySlots: () -> Unit = {
+                val next = !showEmptySlots
+                if (onExternalShowEmptySlotsChange != null) onExternalShowEmptySlotsChange(next)
+                else internalShowEmptySlots = next
+            }
             val hasAddSlot = onAddSlot != null
             val isBlankQuery = state.query.isBlank()
             val sections = remember(
@@ -634,7 +659,7 @@ fun SearchBody(
                             Modifier.combinedClickable(
                                 interactionSource = remember { MutableInteractionSource() }, indication = null,
                                 onClick = {},
-                                onLongClick = { showEmptySlots = !showEmptySlots; Haptics.perform(context) }
+                                onLongClick = { toggleEmptySlots(); Haptics.perform(context) }
                             )
                         } else Modifier
                     ),
@@ -706,7 +731,7 @@ fun SearchBody(
                                     .background(if (dropTargetId == item.id) MaterialTheme.colorScheme.primary.copy(alpha = .3f) else Color.Transparent)
                                     .combinedClickable(onClick = {
                                         if (showEmptySlots) onAddSlot?.invoke(item.id.substringAfter(':').toInt())
-                                    }, onLongClick = { showEmptySlots = !showEmptySlots; Haptics.perform(context) }),
+                                    }, onLongClick = { toggleEmptySlots(); Haptics.perform(context) }),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (showEmptySlots) Icon(Icons.Filled.Add, "Añadir en este espacio",
@@ -730,20 +755,12 @@ fun SearchBody(
                                 .fillMaxWidth()
                                 .onGloballyPositioned { cellBounds[item.id] = it.boundsInRoot() }
                                 .zIndex(if (draggedId == item.id) 1f else 0f)
-                                .then(if (widgetBinding != null && onWidgetGesture != null) {
-                                    Modifier.pointerInput(item.id, widgetBinding.id) {
-                                        var movement = 0f
-                                        detectVerticalDragGestures(onDragStart = { movement = 0f },
-                                            onVerticalDrag = { change, amount ->
-                                                movement += amount
-                                                change.consume()
-                                            }, onDragEnd = {
-                                                if (movement < -36.dp.toPx()) {
-                                                    onWidgetGesture(item)
-                                                }
-                                            })
-                                    }
-                                } else Modifier)
+                                .widgetSwipeUpGesture(
+                                    key1 = item.id,
+                                    key2 = widgetBinding?.id ?: "",
+                                    enabled = widgetBinding != null && onWidgetGesture != null,
+                                    onTrigger = { onWidgetGesture?.invoke(item) }
+                                )
                                 .then(
                                     if (draggable) {
                                         Modifier.pointerInput(item.id) {
@@ -1539,6 +1556,7 @@ private fun NoteCard(text: String) {
 fun SearchPanel(
     state: SearchUiState,
     side: PanelSide,
+    resetNonce: Int = 0,
     onQueryChange: (String) -> Unit,
     onItemClick: (SearchItem) -> Unit,
     onCallContact: (SearchItem) -> Unit,
@@ -1586,6 +1604,8 @@ fun SearchPanel(
     var addingSlot by remember { mutableStateOf<Int?>(null) }
     var openFolder by remember { mutableStateOf<SearchItem?>(null) }
     var editingTelegramItem by remember { mutableStateOf<SearchItem?>(null) }
+    var oneHandPanned by remember { mutableStateOf(false) }
+    var oneHandResetToken by remember { mutableIntStateOf(0) }
     val launchPanelItem: (SearchItem) -> Unit = { item ->
         if (item.intent?.data?.scheme == "nexo-folder") openFolder = item
         else onItemClick(item)
@@ -1633,6 +1653,11 @@ fun SearchPanel(
         delay(650)
         awaitingInitialIme = false
     }
+    LaunchedEffect(resetNonce, shown) {
+        if (!shown || resetNonce > 0) {
+            oneHandPanned = false
+        }
+    }
     LaunchedEffect(imeHeight) {
         if (imeHeight > 0.dp) awaitingInitialIme = false
         val dpInt = imeHeight.value.roundToInt()
@@ -1642,6 +1667,7 @@ fun SearchPanel(
     }
     LaunchedEffect(pagerState.currentPage) {
         if (pages.getOrNull(realPageIndex(pagerState.currentPage)) != PanelPage.MAIN) {
+            oneHandPanned = false
             awaitingInitialIme = false
             keyboard?.hide()
             focusManager.clearFocus(force = true)
@@ -1682,6 +1708,9 @@ fun SearchPanel(
     val panelLight = remember(themeRevision) { Prefs.panelLightBackground(context) }
     val themeSpec = remember(panelStyle, panelLight, themeRevision) {
         panelStyle.visualSpec(context, light = panelLight)
+    }
+    val oneHandScrollEnabled = remember(themeRevision, resetNonce) {
+        Prefs.panelOneHandScroll(context)
     }
     val iconBrush = remember(themeSpec) { themeSpec.actionIconBrush }
 
@@ -1941,11 +1970,14 @@ fun SearchPanel(
                             .panelCardTransition(pagerState, page, side)
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
+                        val isMainOneHand = pageType == PanelPage.MAIN && oneHandScrollEnabled && state.query.isBlank()
+                        val showReturnChip = isMainOneHand && oneHandPanned &&
+                            pages.getOrNull(realPageIndex(pagerState.currentPage)) == PanelPage.MAIN
                         PanelSurface(
                             wrapHeight = false,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .nestedScroll(panelPullDownConnection)
+                                .then(if (!isMainOneHand) Modifier.nestedScroll(panelPullDownConnection) else Modifier)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
@@ -1961,7 +1993,7 @@ fun SearchPanel(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(14.dp)
+                                        .height(if (showReturnChip) 20.dp else 14.dp)
                                         .pointerInput(Unit) {
                                             var dragY = 0f
                                             val thresholdPx = 36.dp.toPx()
@@ -1983,13 +2015,42 @@ fun SearchPanel(
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(34.dp)
-                                            .height(3.dp)
-                                            .clip(CircleShape)
-                                            .background(themeSpec.onSurfaceVariant.copy(alpha = 0.28f))
-                                    )
+                                    if (showReturnChip) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(themeSpec.primary.copy(alpha = 0.16f))
+                                                .clickable {
+                                                    Haptics.perform(context)
+                                                    oneHandResetToken++
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 1.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Replay,
+                                                contentDescription = "Volver a posición normal",
+                                                tint = themeSpec.primary,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "Volver",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = themeSpec.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(34.dp)
+                                                .height(3.dp)
+                                                .clip(CircleShape)
+                                                .background(themeSpec.onSurfaceVariant.copy(alpha = 0.28f))
+                                        )
+                                    }
                                 }
 
                                 if (state.query.isNotBlank()) {
@@ -2054,7 +2115,12 @@ fun SearchPanel(
                                                         dismissPanel()
                                                     },
                                                     wrapHeight = false,
-                                                    minFillSlots = minFillSlots
+                                                    minFillSlots = minFillSlots,
+                                                    oneHandScrollEnabled = oneHandScrollEnabled,
+                                                    isActivePage = pages.getOrNull(realPageIndex(pagerState.currentPage)) == PanelPage.MAIN,
+                                                    reopenNonce = resetNonce,
+                                                    smoothResetToken = oneHandResetToken,
+                                                    onPanStateChange = { oneHandPanned = it }
                                                 )
                                             }
 
@@ -2760,8 +2826,21 @@ private fun SearchPage(
     onWidgetGesture: (SearchItem) -> Unit,
     onMovePinnedToSlot: (String, Int) -> Unit,
     wrapHeight: Boolean = false,
-    minFillSlots: Int = 0
+    minFillSlots: Int = 0,
+    oneHandScrollEnabled: Boolean = false,
+    isActivePage: Boolean = true,
+    reopenNonce: Int = 0,
+    smoothResetToken: Int = 0,
+    onPanStateChange: (Boolean) -> Unit = {}
 ) {
+    var showEmptySlots by remember { mutableStateOf(false) }
+
+    LaunchedEffect(oneHandScrollEnabled, isActivePage, reopenNonce) {
+        if (!oneHandScrollEnabled || !isActivePage) {
+            showEmptySlots = false
+        }
+    }
+
     Column(if (wrapHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
 
         if (state.query.isBlank() && !state.loading && state.error == null) {
@@ -2795,7 +2874,7 @@ private fun SearchPage(
                 val baseIcon = (cellWidth * 0.58f).coerceIn(26.dp, 50.dp)
                 val iconSize = (baseIcon * iconScale.coerceIn(0.75f, 1.35f))
                     .coerceAtMost((cellWidth * 0.80f).coerceAtLeast(22.dp))
-                val labelHeight = if (showLabels) with(density) { 14.sp.toDp() } + 2.dp else 0.dp
+                val labelHeight = if (showLabels) maxOf(with(density) { 15.sp.toDp() }, 16.dp) + 2.dp else 0.dp
                 val rowHeight = iconSize + 4.dp + labelHeight
                 val rowStride = (rowHeight + spacingDp.dp).coerceAtLeast(36.dp)
                 val measuredRows = if (maxHeight != Dp.Infinity && maxHeight > 0.dp) {
@@ -2833,69 +2912,655 @@ private fun SearchPage(
                     val pickedFrequentIds = pickedFrequent.map { it.id }.toSet()
                     val pickedRecent = recentPool.filterNot { it.id in pickedFrequentIds }.take(recentCount)
                     val pickedAllIds = pickedFrequentIds + pickedRecent.map { it.id }
-                    val remainder = (recentPool + frequentPool + fallbackApps)
+                    val remainder = (frequentPool + recentPool + fallbackApps)
                         .filterNot { it.id in pickedAllIds }
                         .distinctBy { it.id }
                     pickedFrequent + pickedRecent + remainder
                 }
-                val bodyState = remember(state, pinned, dynamicFill) {
-                    state.copy(
-                        sections = listOf(
-                            ResultSection("Ancladas", pinned),
-                            ResultSection("Frecuentes y Recientes", dynamicFill)
-                        )
-                    )
+                val extraFrequentPool = remember(frequentPool, recentPool, fallbackApps) {
+                    (frequentPool + recentPool + fallbackApps).distinctBy { it.id }
                 }
 
                 PanelSection(
                     "Favoritos",
                     if (wrapHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
                 ) {
-                    SearchBody(
-                        state = bodyState,
-                        onItemClick = onItemClick, onCallContact = onCallContact,
-                        onOpenFloating = onOpenFloating, onItemLongClick = onItemLongClick,
-                        onItemLongClickAtSlot = onItemLongClickAtSlot,
-                        onRequestContacts = onRequestContacts,
-                        modifier = if (wrapHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
-                        bottomContentPaddingDp = 0,
-                        showSectionHeaders = false, showShortcutsNote = false, showTileLabels = showLabels,
-                        resultSide = side, centerItems = false, bottomAnchored = true,
-                        onEmptySpaceClick = onAddRequest,
-                        onMovePinned = onMovePinned, onMovePinnedToSlot = onMovePinnedToSlot,
-                        onAddSlot = onAddSlot, gridColumns = columns,
-                        tileIconScale = iconScale, tileSpacingDp = spacingDp,
-                        onWidgetGesture = onWidgetGesture, wrapHeight = wrapHeight,
-                        minFillSlots = effectiveFillSlots
+                    if (oneHandScrollEnabled && !wrapHeight && !showEmptySlots) {
+                        OneHandReachGrid(
+                            state = state,
+                            pinned = pinned,
+                            initialSuggestions = dynamicFill,
+                            extraFrequentPool = extraFrequentPool,
+                            side = side,
+                            columns = cols,
+                            iconScale = iconScale,
+                            spacingDp = spacingDp,
+                            showLabels = showLabels,
+                            isActivePage = isActivePage,
+                            reopenNonce = reopenNonce,
+                            smoothResetToken = smoothResetToken,
+                            onPanStateChange = onPanStateChange,
+                            onItemClick = onItemClick,
+                            onOpenFloating = onOpenFloating,
+                            onItemLongClick = onItemLongClick,
+                            onItemLongClickAtSlot = onItemLongClickAtSlot,
+                            onMovePinned = onMovePinned,
+                            onMovePinnedToSlot = onMovePinnedToSlot,
+                            onWidgetGesture = onWidgetGesture,
+                            onEnterEmptySlots = {
+                                onPanStateChange(false)
+                                showEmptySlots = true
+                            }
+                        )
+                    } else {
+                        val bodyState = remember(state, pinned, dynamicFill) {
+                            state.copy(
+                                sections = listOf(
+                                    ResultSection("Ancladas", pinned),
+                                    ResultSection("Frecuentes y Recientes", dynamicFill)
+                                )
+                            )
+                        }
+                        LaunchedEffect(Unit) { onPanStateChange(false) }
+                        SearchBody(
+                            state = bodyState,
+                            onItemClick = onItemClick, onCallContact = onCallContact,
+                            onOpenFloating = onOpenFloating, onItemLongClick = onItemLongClick,
+                            onItemLongClickAtSlot = onItemLongClickAtSlot,
+                            onRequestContacts = onRequestContacts,
+                            modifier = if (wrapHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
+                            bottomContentPaddingDp = 0,
+                            showSectionHeaders = false, showShortcutsNote = false, showTileLabels = showLabels,
+                            resultSide = side, centerItems = false, bottomAnchored = true,
+                            onEmptySpaceClick = onAddRequest,
+                            onMovePinned = onMovePinned, onMovePinnedToSlot = onMovePinnedToSlot,
+                            onAddSlot = onAddSlot, gridColumns = columns,
+                            tileIconScale = iconScale, tileSpacingDp = spacingDp,
+                            onWidgetGesture = onWidgetGesture, wrapHeight = wrapHeight,
+                            minFillSlots = effectiveFillSlots,
+                            externalShowEmptySlots = if (oneHandScrollEnabled && !wrapHeight) showEmptySlots else null,
+                            onExternalShowEmptySlotsChange = if (oneHandScrollEnabled && !wrapHeight) { next -> showEmptySlots = next } else null
+                        )
+                    }
+                }
+            }
+        } else {
+            LaunchedEffect(Unit) { onPanStateChange(false) }
+            SearchBody(
+                state = state,
+                onItemClick = onItemClick,
+                onCallContact = onCallContact,
+                onOpenFloating = onOpenFloating,
+                onItemLongClick = onItemLongClick,
+                onRequestContacts = onRequestContacts,
+                modifier = if (wrapHeight) Modifier.fillMaxWidth() else Modifier.weight(1f),
+                showPinHint = false,
+                bottomAnchored = false,
+                resultSide = side,
+                emptyLabel = "Busca o desliza para ver ajustes y apps.",
+                showShortcutsNote = false,
+                showSectionHeaders = false,
+                showTileLabels = showLabels,
+                onEmptySpaceClick = onAddRequest,
+                onMovePinned = onMovePinned,
+                onMovePinnedToSlot = onMovePinnedToSlot,
+                gridColumns = columns,
+                tileIconScale = iconScale,
+                tileSpacingDp = spacingDp,
+                onAddSlot = onAddSlot,
+                onWidgetGesture = onWidgetGesture,
+                wrapHeight = wrapHeight
+            )
+        }
+    }
+}
+
+private fun Modifier.widgetSwipeUpGesture(
+    key1: Any,
+    key2: Any,
+    enabled: Boolean,
+    canTrigger: () -> Boolean = { true },
+    onTrigger: () -> Unit
+): Modifier = if (!enabled) this else pointerInput(key1, key2) {
+    val touchSlop = viewConfiguration.touchSlop
+    val triggerPx = 36.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (!canTrigger()) return@awaitEachGesture
+        var totalDx = 0f
+        var totalDy = 0f
+        var lockedUp = false
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) {
+                if (lockedUp && totalDy < -triggerPx) onTrigger()
+                break
+            }
+            val delta = change.positionChange()
+            totalDx += delta.x
+            totalDy += delta.y
+            if (!lockedUp) {
+                // Only capture upward drags so downward/horizontal panning passes through.
+                if (totalDy > touchSlop || abs(totalDx) > touchSlop) break
+                if (totalDy < -touchSlop && abs(totalDy) > abs(totalDx)) {
+                    lockedUp = true
+                    change.consume()
+                }
+            } else {
+                change.consume()
+            }
+        }
+    }
+}
+
+private data class VisibleGridWindow(
+    val minCol: Int,
+    val maxCol: Int,
+    val minRow: Int,
+    val maxRow: Int
+)
+
+private fun applyElasticDelta(current: Float, delta: Float, maxBound: Float, overScroll: Float): Float {
+    val resistance = when {
+        delta > 0f && current >= maxBound -> 0.25f
+        delta < 0f && current <= 0f -> 0.25f
+        else -> 1f
+    }
+    return (current + delta * resistance).coerceIn(-overScroll, maxBound + overScroll)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun OneHandReachGrid(
+    state: SearchUiState,
+    pinned: List<SearchItem>,
+    initialSuggestions: List<SearchItem>,
+    extraFrequentPool: List<SearchItem>,
+    side: PanelSide,
+    columns: Int,
+    iconScale: Float,
+    spacingDp: Int,
+    showLabels: Boolean,
+    isActivePage: Boolean,
+    reopenNonce: Int,
+    smoothResetToken: Int,
+    onPanStateChange: (Boolean) -> Unit,
+    onItemClick: (SearchItem) -> Unit,
+    onOpenFloating: (SearchItem) -> Unit,
+    onItemLongClick: (SearchItem) -> Unit,
+    onItemLongClickAtSlot: ((SearchItem, Int?) -> Unit)?,
+    onMovePinned: (String, String) -> Unit,
+    onMovePinnedToSlot: (String, Int) -> Unit,
+    onWidgetGesture: (SearchItem) -> Unit,
+    onEnterEmptySlots: () -> Unit
+) {
+    val context = LocalContext.current
+    val gestureScope = rememberCoroutineScope()
+    val panX = remember { Animatable(0f) }
+    val panY = remember { Animatable(0f) }
+    val flingJobHolder = remember { object { var job: kotlinx.coroutines.Job? = null } }
+
+    var draggedId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var dropTargetId by remember { mutableStateOf<String?>(null) }
+    val currentDraggedId by rememberUpdatedState(draggedId)
+    val cellBounds = remember { mutableMapOf<String, androidx.compose.ui.geometry.Rect>() }
+    val suppressClicksUntil = remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(reopenNonce, isActivePage) {
+        flingJobHolder.job?.cancel()
+        panX.snapTo(0f)
+        panY.snapTo(0f)
+    }
+
+    LaunchedEffect(smoothResetToken) {
+        if (smoothResetToken > 0) {
+            flingJobHolder.job?.cancel()
+            val resetSpec = spring<Float>(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+            launch { panX.animateTo(0f, resetSpec) }
+            launch { panY.animateTo(0f, resetSpec) }
+        }
+    }
+
+    val isPanned by remember { derivedStateOf { panX.value > 18f || panY.value > 18f } }
+    LaunchedEffect(isPanned) { onPanStateChange(isPanned) }
+    DisposableEffect(Unit) { onDispose { onPanStateChange(false) } }
+
+    val openActions: (SearchItem, Int?) -> Unit = { target, slot ->
+        if (onItemLongClickAtSlot != null) onItemLongClickAtSlot(target, slot)
+        else onItemLongClick(target)
+    }
+
+    val pinnedBySlot = remember(pinned, state.pinnedSlots) {
+        val slots = linkedMapOf<Int, SearchItem>()
+        val unslotted = mutableListOf<SearchItem>()
+        pinned.forEach { item ->
+            val explicit = state.pinnedSlots[item.id]
+            if (explicit != null && explicit >= 0 && explicit !in slots) {
+                slots[explicit] = item
+            } else {
+                unslotted += item
+            }
+        }
+        var cursor = 0
+        unslotted.forEach { item ->
+            while (cursor in slots) cursor++
+            slots[cursor] = item
+            cursor++
+        }
+        slots
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+    ) {
+        val cols = columns.coerceIn(3, 6)
+        val density = LocalDensity.current
+        val padHPx = with(density) { 4.dp.toPx() }
+        val spacingPx = with(density) { spacingDp.dp.toPx() }
+        val viewportW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val viewportH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val cellWidthPx = ((viewportW - padHPx * 2f - spacingPx * (cols - 1)) / cols).coerceAtLeast(1f)
+        val cellWidthDp = with(density) { cellWidthPx.toDp() }
+        val baseIconDp = (cellWidthDp * 0.58f).coerceIn(26.dp, 50.dp)
+        val iconSizeDp = (baseIconDp * iconScale.coerceIn(0.75f, 1.35f))
+            .coerceAtMost((cellWidthDp * 0.80f).coerceAtLeast(22.dp))
+        val labelHeightDp = if (showLabels) maxOf(with(density) { 15.sp.toDp() }, 16.dp) + 2.dp else 0.dp
+        val cellHeightPx = with(density) { (iconSizeDp + 4.dp + labelHeightDp).toPx() }.coerceAtLeast(1f)
+        val colStridePx = cellWidthPx + spacingPx
+        val rowStridePx = cellHeightPx + spacingPx
+        val bottomYPx = viewportH - cellHeightPx
+        val measuredRows = ((viewportH + spacingPx) / rowStridePx).toInt().coerceAtLeast(1)
+        val maxPinnedEnd = (pinnedBySlot.keys.maxOrNull() ?: -1) + 1
+        val pinnedRows = if (maxPinnedEnd > 0) (maxPinnedEnd + cols - 1) / cols else 1
+        val baseRows = maxOf(measuredRows, pinnedRows).coerceAtLeast(1)
+
+        val plan = remember(cols, baseRows, pinnedBySlot, initialSuggestions, extraFrequentPool) {
+            buildOneHandGridPlan(
+                baseCols = cols,
+                baseRows = baseRows,
+                pinnedBySlot = pinnedBySlot,
+                initialSuggestions = initialSuggestions,
+                extraFrequent = extraFrequentPool,
+                idOf = { it.id }
+            )
+        }
+
+        val topSlackPx = (viewportH - plan.baseRows * rowStridePx + spacingPx).coerceAtLeast(0f)
+        val maxPanXPx = (plan.extraCols * colStridePx).coerceAtLeast(0f)
+        val maxPanYPx = (plan.extraRows * rowStridePx).coerceAtLeast(0f)
+        val dirSign = if (side == PanelSide.END) 1f else -1f
+        val overScrollPx = with(density) { 22.dp.toPx() }
+        val snapZeroThresholdPx = with(density) { 12.dp.toPx() }
+        val edgeSlideOffsetPx = with(density) { 10.dp.toPx() }
+
+        fun cellX(cell: OneHandGridCell<SearchItem>, pX: Float): Float {
+            val extraColShift = if (cell.colFromThumb >= plan.baseCols) {
+                padHPx * (1f - (pX / colStridePx).coerceIn(0f, 1f))
+            } else 0f
+            return if (side == PanelSide.END) {
+                (viewportW - padHPx - cellWidthPx) - cell.colFromThumb * colStridePx + pX - extraColShift
+            } else {
+                padHPx + cell.colFromThumb * colStridePx - pX + extraColShift
+            }
+        }
+
+        fun cellY(cell: OneHandGridCell<SearchItem>, pY: Float): Float {
+            val extraRowShift = if (cell.rowFromBottom >= plan.baseRows) {
+                topSlackPx * (1f - (pY / rowStridePx).coerceIn(0f, 1f))
+            } else 0f
+            return bottomYPx - cell.rowFromBottom * rowStridePx + pY - extraRowShift
+        }
+
+        val visibleWindow by remember(plan, colStridePx, rowStridePx) {
+            derivedStateOf {
+                val pX = panX.value
+                val pY = panY.value
+                if (pX <= 0.5f && pY <= 0.5f) {
+                    VisibleGridWindow(
+                        minCol = 0,
+                        maxCol = plan.baseCols - 1,
+                        minRow = 0,
+                        maxRow = plan.baseRows - 1
+                    )
+                } else {
+                    VisibleGridWindow(
+                        minCol = ((pX / colStridePx).toInt() - 1).coerceAtLeast(0),
+                        maxCol = (plan.baseCols + (pX / colStridePx).toInt() + 1)
+                            .coerceAtMost(plan.baseCols + plan.extraCols - 1),
+                        minRow = ((pY / rowStridePx).toInt() - 1).coerceAtLeast(0),
+                        maxRow = (plan.baseRows + (pY / rowStridePx).toInt() + 1)
+                            .coerceAtMost(plan.baseRows + plan.extraRows - 1)
                     )
                 }
             }
-        } else SearchBody(
-            state = state,
-            onItemClick = onItemClick,
-            onCallContact = onCallContact,
-            onOpenFloating = onOpenFloating,
-            onItemLongClick = onItemLongClick,
-            onRequestContacts = onRequestContacts,
-            modifier = if (wrapHeight) Modifier.fillMaxWidth() else Modifier.weight(1f),
-            showPinHint = false,
-            bottomAnchored = false,
-            resultSide = side,
-            emptyLabel = "Busca o desliza para ver ajustes y apps.",
-            showShortcutsNote = false,
-            showSectionHeaders = false,
-            showTileLabels = showLabels,
-            onEmptySpaceClick = onAddRequest,
-            onMovePinned = onMovePinned,
-            onMovePinnedToSlot = onMovePinnedToSlot,
-            gridColumns = columns,
-            tileIconScale = iconScale,
-            tileSpacingDp = spacingDp,
-            onAddSlot = onAddSlot,
-            onWidgetGesture = onWidgetGesture,
-            wrapHeight = wrapHeight
-        )
+        }
+        val visibleCells = remember(plan, visibleWindow) {
+            plan.cells.filter { cell ->
+                cell.colFromThumb in visibleWindow.minCol..visibleWindow.maxCol &&
+                    cell.rowFromBottom in visibleWindow.minRow..visibleWindow.maxRow
+            }
+        }
+        val currentVisibleCells by rememberUpdatedState(visibleCells)
+        val canTriggerWidgetSwipeUp by rememberUpdatedState { panY.value < 4f }
 
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                    onLongClick = {
+                        Haptics.perform(context)
+                        onEnterEmptySlots()
+                    }
+                )
+                .pointerInput(side, maxPanXPx, maxPanYPx) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    val canPanX = maxPanXPx > 0f
+                    val canPanY = maxPanYPx > 0f
+                    val decay = exponentialDecay<Float>(frictionMultiplier = 1.8f)
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val pointerId = down.id
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var locked = false
+                        var curX = panX.value
+                        var curY = panY.value
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                        while (!locked) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            if (!change.pressed || currentDraggedId != null || change.isConsumed) break
+
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                            if (hypot(totalDx, totalDy) > touchSlop) {
+                                val towardThumb = totalDx * dirSign
+                                val downward = totalDy
+                                val yieldToPager = abs(totalDx) > abs(totalDy) * 1.15f &&
+                                    ((towardThumb < 0f && panX.value <= 1f) || !canPanX)
+                                val yieldUpward = abs(totalDy) > abs(totalDx) * 1.15f &&
+                                    ((downward < 0f && panY.value <= 1f) || !canPanY)
+                                if (yieldToPager || yieldUpward || (!canPanX && !canPanY)) break
+
+                                locked = true
+                                flingJobHolder.job?.cancel()
+                                change.consume()
+                                curX = panX.value
+                                curY = panY.value
+                                if (canPanX) curX = applyElasticDelta(curX, delta.x * dirSign, maxPanXPx, overScrollPx)
+                                if (canPanY) curY = applyElasticDelta(curY, delta.y, maxPanYPx, overScrollPx)
+                                val snapX = curX
+                                val snapY = curY
+                                gestureScope.launch {
+                                    if (canPanX) panX.snapTo(snapX)
+                                    if (canPanY) panY.snapTo(snapY)
+                                }
+                            }
+                        }
+
+                        if (!locked) return@awaitEachGesture
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            change.consume()
+
+                            if (!change.pressed) {
+                                suppressClicksUntil.longValue = SystemClock.uptimeMillis() + 180L
+                                val velocity = velocityTracker.calculateVelocity()
+                                val velX = velocity.x * dirSign
+                                val velY = velocity.y
+                                val settleSpec = spring<Float>(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                                flingJobHolder.job = gestureScope.launch {
+                                    launch {
+                                        if (!canPanX) return@launch
+                                        if (panX.value < 0f || panX.value > maxPanXPx) {
+                                            panX.animateTo(panX.value.coerceIn(0f, maxPanXPx), settleSpec)
+                                        } else if (abs(velX) > 120f) {
+                                            panX.updateBounds(lowerBound = 0f, upperBound = maxPanXPx)
+                                            try {
+                                                panX.animateDecay(velX, decay)
+                                            } finally {
+                                                panX.updateBounds(lowerBound = null, upperBound = null)
+                                            }
+                                            if (panX.value < snapZeroThresholdPx && velX <= 0f) {
+                                                panX.animateTo(0f, settleSpec)
+                                            }
+                                        } else if (panX.value < snapZeroThresholdPx) {
+                                            panX.animateTo(0f, settleSpec)
+                                        }
+                                    }
+                                    launch {
+                                        if (!canPanY) return@launch
+                                        if (panY.value < 0f || panY.value > maxPanYPx) {
+                                            panY.animateTo(panY.value.coerceIn(0f, maxPanYPx), settleSpec)
+                                        } else if (abs(velY) > 120f) {
+                                            panY.updateBounds(lowerBound = 0f, upperBound = maxPanYPx)
+                                            try {
+                                                panY.animateDecay(velY, decay)
+                                            } finally {
+                                                panY.updateBounds(lowerBound = null, upperBound = null)
+                                            }
+                                            if (panY.value < snapZeroThresholdPx && velY <= 0f) {
+                                                panY.animateTo(0f, settleSpec)
+                                            }
+                                        } else if (panY.value < snapZeroThresholdPx) {
+                                            panY.animateTo(0f, settleSpec)
+                                        }
+                                    }
+                                }
+                                break
+                            }
+
+                            val delta = change.positionChange()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            if (canPanX) curX = applyElasticDelta(curX, delta.x * dirSign, maxPanXPx, overScrollPx)
+                            if (canPanY) curY = applyElasticDelta(curY, delta.y, maxPanYPx, overScrollPx)
+                            val snapX = curX
+                            val snapY = curY
+                            gestureScope.launch {
+                                if (canPanX) panX.snapTo(snapX)
+                                if (canPanY) panY.snapTo(snapY)
+                            }
+                        }
+                    }
+                }
+        ) {
+            visibleCells.forEach { cell ->
+                key(cell.item.id) {
+                    val item = cell.item
+                    val draggable = item.id in state.pinnedIds && cell.baseSlot != null
+                    val widgetBinding = remember(item.id) { WidgetStore.get(context, item.id) }
+                    var itemSuppressClickUntil by remember(item.id) { mutableLongStateOf(0L) }
+                    val open = {
+                        if (SystemClock.uptimeMillis() >= suppressClicksUntil.longValue &&
+                            System.currentTimeMillis() >= itemSuppressClickUntil
+                        ) {
+                            onItemClick(item)
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    x = cellX(cell, panX.value).roundToInt(),
+                                    y = cellY(cell, panY.value).roundToInt()
+                                )
+                            }
+                            .width(cellWidthDp)
+                            .zIndex(if (draggedId == item.id) 2f else 0f)
+                            .onGloballyPositioned { cellBounds[item.id] = it.boundsInRoot() }
+                            .widgetSwipeUpGesture(
+                                key1 = item.id,
+                                key2 = widgetBinding?.id ?: "",
+                                enabled = widgetBinding != null,
+                                canTrigger = { canTriggerWidgetSwipeUp() },
+                                onTrigger = { onWidgetGesture(item) }
+                            )
+                            .then(
+                                if (draggable) {
+                                    Modifier.pointerInput(item.id) {
+                                        var pointer = Offset.Zero
+                                        var moved = false
+                                        var menuOpened = false
+                                        var menuJob: kotlinx.coroutines.Job? = null
+                                        detectDragGesturesAfterLongPress(
+                                            onDragStart = { localStart ->
+                                                draggedId = item.id
+                                                dragOffset = Offset.Zero
+                                                dropTargetId = null
+                                                itemSuppressClickUntil = Long.MAX_VALUE
+                                                Haptics.perform(context, strong = true)
+                                                pointer = (cellBounds[item.id]?.topLeft ?: Offset.Zero) + localStart
+                                                moved = false
+                                                menuOpened = false
+                                                menuJob = gestureScope.launch {
+                                                    delay(600)
+                                                    if (!moved && draggedId == item.id) {
+                                                        menuOpened = true
+                                                        draggedId = null
+                                                        dragOffset = Offset.Zero
+                                                        dropTargetId = null
+                                                        openActions(item, cell.baseSlot)
+                                                    }
+                                                }
+                                            },
+                                            onDrag = { change, amount ->
+                                                change.consume()
+                                                if (!menuOpened) {
+                                                    pointer = (cellBounds[item.id]?.topLeft ?: Offset.Zero) + change.position
+                                                    dragOffset += amount
+                                                    if (dragOffset.getDistance() > viewConfiguration.touchSlop) {
+                                                        moved = true
+                                                        menuJob?.cancel()
+                                                    }
+                                                    val visibleMap = currentVisibleCells.associateBy { it.item.id }
+                                                    dropTargetId = cellBounds.entries.firstOrNull { (id, bounds) ->
+                                                        val candidate = visibleMap[id]
+                                                        id != item.id && candidate != null && candidate.baseSlot != null &&
+                                                            bounds.contains(pointer)
+                                                    }?.key
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                menuJob?.cancel()
+                                                if (!menuOpened) {
+                                                    if (moved) {
+                                                        dropTargetId?.let { targetId ->
+                                                            val targetSlot = currentVisibleCells
+                                                                .firstOrNull { it.item.id == targetId }
+                                                                ?.baseSlot
+                                                            if (targetId in state.pinnedIds) onMovePinned(item.id, targetId)
+                                                            else if (targetSlot != null) onMovePinnedToSlot(item.id, targetSlot)
+                                                        }
+                                                    } else {
+                                                        openActions(item, cell.baseSlot)
+                                                    }
+                                                }
+                                                draggedId = null
+                                                dragOffset = Offset.Zero
+                                                dropTargetId = null
+                                                itemSuppressClickUntil = System.currentTimeMillis() + 400
+                                            },
+                                            onDragCancel = {
+                                                menuJob?.cancel()
+                                                draggedId = null
+                                                dragOffset = Offset.Zero
+                                                dropTargetId = null
+                                                itemSuppressClickUntil = System.currentTimeMillis() + 400
+                                            }
+                                        )
+                                    }
+                                } else Modifier
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    if (draggedId == item.id) {
+                                        translationX = dragOffset.x
+                                        translationY = dragOffset.y
+                                        scaleX = 1.12f
+                                        scaleY = 1.12f
+                                        alpha = 1f
+                                        shadowElevation = 12.dp.toPx()
+                                    } else {
+                                        val pX = panX.value
+                                        val pY = panY.value
+                                        if (pX > 0.5f || pY > 0.5f) {
+                                            val x = cellX(cell, pX)
+                                            val y = cellY(cell, pY)
+                                            val visTop = ((y + cellHeightPx) / (cellHeightPx * 1.15f)).coerceIn(0f, 1f)
+                                            val visBottom = ((viewportH - y) / (cellHeightPx * 1.15f)).coerceIn(0f, 1f)
+                                            val visLeft = ((x + cellWidthPx) / (cellWidthPx * 1.15f)).coerceIn(0f, 1f)
+                                            val visRight = ((viewportW - x) / (cellWidthPx * 1.15f)).coerceIn(0f, 1f)
+                                            val edgeVis = minOf(visTop, visBottom, visLeft, visRight)
+                                            val eased = 1f - (1f - edgeVis) * (1f - edgeVis)
+                                            val scale = 0.74f + 0.26f * eased
+                                            scaleX = scale
+                                            scaleY = scale
+                                            alpha = eased
+                                            translationY = if (cell.rowFromBottom >= plan.baseRows && visTop < 1f) {
+                                                -(1f - eased) * edgeSlideOffsetPx
+                                            } else 0f
+                                            translationX = if (cell.colFromThumb >= plan.baseCols) {
+                                                val farVis = if (side == PanelSide.END) visLeft else visRight
+                                                if (farVis < 1f) -dirSign * (1f - eased) * edgeSlideOffsetPx else 0f
+                                            } else 0f
+                                        } else {
+                                            scaleX = 1f
+                                            scaleY = 1f
+                                            alpha = 1f
+                                            translationX = 0f
+                                            translationY = 0f
+                                        }
+                                        shadowElevation = 0f
+                                    }
+                                }
+                                .background(
+                                    if (dropTargetId == item.id) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                                    } else Color.Transparent,
+                                    RoundedCornerShape(14.dp)
+                                )
+                        ) {
+                            ResultTile(
+                                item = item,
+                                pinned = item.id in state.pinnedIds,
+                                showLabel = showLabels,
+                                iconScale = iconScale,
+                                onClick = open,
+                                onDoubleClick = if (ItemLauncher.canOpenFloating(item)) {
+                                    { onOpenFloating(item) }
+                                } else null,
+                                onLongClick = if (draggable) null else { { openActions(item, cell.baseSlot) } }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

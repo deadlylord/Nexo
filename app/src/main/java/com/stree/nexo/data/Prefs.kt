@@ -311,6 +311,13 @@ object Prefs {
         prefs(context).edit().putBoolean("panel_infinite_scroll", enabled).apply()
     }
 
+    fun panelOneHandScroll(context: Context): Boolean =
+        prefs(context).getBoolean("panel_one_hand_scroll", true)
+
+    fun setPanelOneHandScroll(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("panel_one_hand_scroll", enabled).apply()
+    }
+
     fun panelHeight(context: Context): Float =
         prefs(context).getFloat("panel_height", 0.52f).coerceIn(0.30f, 0.85f)
 

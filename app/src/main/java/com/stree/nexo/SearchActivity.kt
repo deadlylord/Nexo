@@ -15,6 +15,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.stree.nexo.data.PanelStyle
@@ -32,6 +34,7 @@ import com.stree.nexo.ui.theme.PanelTheme
 class SearchActivity : ComponentActivity() {
 
     private val viewModel: SearchViewModel by viewModels()
+    private var panelResumeNonce by mutableIntStateOf(0)
     private var pendingCallNumber: String? = null
     private val callPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -84,6 +87,7 @@ class SearchActivity : ComponentActivity() {
                     SearchPanel(
                         state = state,
                         side = side,
+                        resetNonce = panelResumeNonce,
                         onQueryChange = viewModel::onQueryChange,
                         onItemClick = ::openItem,
                         onCallContact = ::callContact,
@@ -123,6 +127,7 @@ class SearchActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        panelResumeNonce++
         EdgePanelService.setPanelOpen(true)
         viewModel.refresh()
     }
