@@ -2932,8 +2932,26 @@ class EdgePanelService : Service() {
             EdgeGestureAction.TOGGLE_FLASHLIGHT -> toggleFlashlight()
             EdgeGestureAction.VOICE_ASSISTANT -> openVoiceAssistant()
             EdgeGestureAction.MINIMIZE_TO_BUBBLE -> minimizeCurrentAppToBubble()
+            EdgeGestureAction.SWITCH_SIDE -> toggleHandleSide()
             EdgeGestureAction.LAUNCH_APP -> launchConfiguredApp(gesture)
             EdgeGestureAction.NONE -> Unit
+        }
+    }
+
+    private fun toggleHandleSide() {
+        val nextSide = if (Prefs.panelSide(this) == PanelSide.END) PanelSide.START else PanelSide.END
+        Prefs.setPanelSide(this, nextSide)
+        Haptics.perform(this, strong = true)
+        Toast.makeText(
+            this,
+            if (nextSide == PanelSide.START) "Tirador cambiado a la izquierda" else "Tirador cambiado a la derecha",
+            Toast.LENGTH_SHORT
+        ).show()
+        // Defer overlay rebuild so the current touch MotionEvent finishes dispatching cleanly.
+        gestureHandler.post {
+            hideNotificationPreviewPopup()
+            collapseLiveAlert()
+            addHandle()
         }
     }
 

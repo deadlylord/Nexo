@@ -68,6 +68,7 @@ enum class EdgeGestureAction(val label: String, val description: String) {
     TOGGLE_FLASHLIGHT("Linterna", "Enciende o apaga el flash"),
     VOICE_ASSISTANT("Asistente de voz", "Abre ChatGPT Voz / Live"),
     MINIMIZE_TO_BUBBLE("Minimizar a burbuja", "Convierte la app actual en una burbuja flotante"),
+    SWITCH_SIDE("Cambiar de lado", "Mueve el tirador y el panel entre izquierda y derecha"),
     LAUNCH_APP("Abrir una app…", "Lanza la aplicación que elijas"),
     NONE("Desactivado", "No hace nada con este gesto")
 }

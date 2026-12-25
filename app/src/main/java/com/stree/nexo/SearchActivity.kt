@@ -16,9 +16,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.stree.nexo.data.PanelSide
 import com.stree.nexo.data.PanelStyle
 import com.stree.nexo.data.Prefs
 import com.stree.nexo.data.Haptics
@@ -35,6 +37,7 @@ class SearchActivity : ComponentActivity() {
 
     private val viewModel: SearchViewModel by viewModels()
     private var panelResumeNonce by mutableIntStateOf(0)
+    private var panelSide by mutableStateOf(PanelSide.END)
     private var pendingCallNumber: String? = null
     private val callPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -77,7 +80,7 @@ class SearchActivity : ComponentActivity() {
 
         EdgePanelService.setPanelOpen(true)
 
-        val side = Prefs.panelSide(this)
+        panelSide = Prefs.panelSide(this)
 
         setContent {
             NexoTheme(darkTheme = true) {
@@ -86,7 +89,7 @@ class SearchActivity : ComponentActivity() {
 
                     SearchPanel(
                         state = state,
-                        side = side,
+                        side = panelSide,
                         resetNonce = panelResumeNonce,
                         onQueryChange = viewModel::onQueryChange,
                         onItemClick = ::openItem,
@@ -127,6 +130,7 @@ class SearchActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        panelSide = Prefs.panelSide(this)
         panelResumeNonce++
         EdgePanelService.setPanelOpen(true)
         viewModel.refresh()

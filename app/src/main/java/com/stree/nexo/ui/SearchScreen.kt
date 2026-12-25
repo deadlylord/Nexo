@@ -1002,12 +1002,25 @@ fun SearchBody(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
                                     .graphicsLayer {
-                                        val reveal = if (gridState.firstVisibleItemIndex > 0) 1f
-                                        else (gridState.firstVisibleItemScrollOffset / 28f).coerceIn(0f, 1f)
-                                        alpha = reveal
-                                        translationY = -(1f - reveal) * 6.dp.toPx()
+                                        val layoutInfo = gridState.layoutInfo
+                                        val info = layoutInfo.visibleItemsInfo.firstOrNull {
+                                            it.key == "one_hand_frequent_header"
+                                        }
+                                        val vis = if (info == null) {
+                                            0f
+                                        } else {
+                                            val vpStart = layoutInfo.viewportStartOffset.toFloat()
+                                            val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+                                            val itemStart = info.offset.y.toFloat()
+                                            val itemEnd = itemStart + info.size.height.toFloat()
+                                            val itemH = info.size.height.toFloat().coerceAtLeast(1f)
+                                            val visibleH = (minOf(itemEnd, vpEnd) - maxOf(itemStart, vpStart)).coerceAtLeast(0f)
+                                            ((visibleH / itemH - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                                        }
+                                        alpha = vis
+                                        translationY = -(1f - vis) * 4.dp.toPx()
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1113,20 +1126,21 @@ private fun androidx.compose.ui.graphics.GraphicsLayerScope.applyVerticalScrollE
     itemKey: Any,
     isExtra: Boolean
 ) {
-    val firstIdx = gridState.firstVisibleItemIndex
-    val firstOff = gridState.firstVisibleItemScrollOffset
-    if (firstIdx == 0 && firstOff == 0) {
+    val atRest = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+    if (atRest && !isExtra) {
+        scaleX = 1f
+        scaleY = 1f
+        alpha = 1f
+        translationY = 0f
+        return
+    }
+    val layoutInfo = gridState.layoutInfo
+    val info = layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
+    if (info == null) {
         scaleX = 1f
         scaleY = 1f
         alpha = if (isExtra) 0f else 1f
         translationY = 0f
-        return
-    }
-    val reveal = if (firstIdx > 0) 1f else (firstOff / 28f).coerceIn(0f, 1f)
-    val layoutInfo = gridState.layoutInfo
-    val info = layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
-    if (info == null) {
-        alpha = if (isExtra) 0f else 1f
         return
     }
     val vpStart = layoutInfo.viewportStartOffset.toFloat()
@@ -1141,7 +1155,8 @@ private fun androidx.compose.ui.graphics.GraphicsLayerScope.applyVerticalScrollE
     val s = 0.80f + 0.20f * eased
     scaleX = s
     scaleY = s
-    alpha = if (isExtra) eased * reveal else eased
+    alpha = eased
+    translationY = 0f
 }
 
 private fun SearchUiState.firstMatch(): SearchItem? =
@@ -2130,7 +2145,8 @@ fun SearchPanel(
                 val iconBase = (cellWidth * 0.58f).coerceIn(26.dp, 50.dp)
                 val estIconSize = (iconBase * panelIconScale.coerceIn(0.75f, 1.35f))
                     .coerceAtMost((cellWidth * 0.80f).coerceAtLeast(22.dp))
-                val estRowHeight = estIconSize + 4.dp + (if (panelShowLabels) 18.dp else 0.dp) + panelSpacing.dp
+                val estLabelHeight = if (panelShowLabels) with(density) { 13.sp.toDp() } + 2.dp else 0.dp
+                val estRowHeight = estIconSize + 4.dp + estLabelHeight + panelSpacing.dp
                 val gridAvailableHeight = (panelSize.height - 66.dp).coerceAtLeast(estRowHeight)
                 val visibleRows = ((gridAvailableHeight + panelSpacing.dp) / estRowHeight).toInt().coerceIn(3, 8)
                 val minFillSlots = visibleRows * cols
@@ -3061,11 +3077,11 @@ private fun SearchPage(
                 val baseIcon = (cellWidth * 0.58f).coerceIn(26.dp, 50.dp)
                 val iconSize = (baseIcon * iconScale.coerceIn(0.75f, 1.35f))
                     .coerceAtMost((cellWidth * 0.80f).coerceAtLeast(22.dp))
-                val labelHeight = if (showLabels) maxOf(with(density) { 15.sp.toDp() }, 16.dp) + 2.dp else 0.dp
+                val labelHeight = if (showLabels) with(density) { 13.sp.toDp() } + 2.dp else 0.dp
                 val rowHeight = iconSize + 4.dp + labelHeight
                 val rowStride = (rowHeight + spacingDp.dp).coerceAtLeast(36.dp)
                 val measuredRows = if (maxHeight != Dp.Infinity && maxHeight > 0.dp) {
-                    ((maxHeight + spacingDp.dp) / rowStride).toInt().coerceAtLeast(1)
+                    ((maxHeight + spacingDp.dp + rowStride * 0.18f) / rowStride).toInt().coerceAtLeast(1)
                 } else 0
                 val effectiveFillSlots = maxOf(minFillSlots, measuredRows * cols)
 
