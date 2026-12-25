@@ -1202,7 +1202,7 @@ private fun PanelAppearanceCard(onRefresh: () -> Unit) {
         SectionDivider()
         SwitchRow(
             title = "Deslizar para acercar iconos (una mano)",
-            subtitle = "Desliza hacia abajo o hacia el borde para acercar iconos al pulgar y mostrar más apps frecuentes",
+            subtitle = "Desliza hacia abajo en el panel principal para acercar los iconos al pulgar y mostrar más apps frecuentes",
             checked = oneHandScroll,
             onCheckedChange = {
                 oneHandScroll = it

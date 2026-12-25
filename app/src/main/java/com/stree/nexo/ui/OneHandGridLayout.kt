@@ -1,52 +1,41 @@
 package com.stree.nexo.ui
 
-internal data class OneHandGridCell<T>(
-    val item: T,
-    val colFromThumb: Int,
-    val rowFromBottom: Int,
-    val baseSlot: Int?,
-    val isExtra: Boolean
-)
-
-internal data class OneHandGridPlan<T>(
-    val cells: List<OneHandGridCell<T>>,
-    val baseCols: Int,
-    val baseRows: Int,
-    val extraCols: Int,
-    val extraRows: Int
+internal data class OneHandVerticalPlan<T>(
+    val baseCells: List<T>,
+    val extraFrequentCells: List<T>
 )
 
 /**
- * Builds a 2D reachable grid anchored at the thumb corner (col 0, row 0).
- * Base slots match the normal visible panel; extra frequent apps populate
- * concentric rings along the top, far side, and upper-far corner with no duplicates.
+ * Builds the vertical one-hand grid plan: base slots keep pinned items in place
+ * while filling open positions with initial suggestions, and extra frequent apps
+ * populate aligned rows above the visible grid without duplicating any item.
  */
-internal fun <T> buildOneHandGridPlan(
-    baseCols: Int,
-    baseRows: Int,
+internal fun <T> buildOneHandVerticalPlan(
+    cols: Int,
+    baseSlots: Int,
     pinnedBySlot: Map<Int, T>,
     initialSuggestions: List<T>,
     extraFrequent: List<T>,
     idOf: (T) -> String,
-    maxExtraCols: Int = (baseCols.coerceIn(3, 6) - 1).coerceIn(2, 3),
-    maxExtraRows: Int = (baseRows.coerceAtLeast(1) - 1).coerceIn(2, 5)
-): OneHandGridPlan<T> {
-    val cols = baseCols.coerceIn(3, 6)
-    val rows = baseRows.coerceAtLeast(1)
-    val safeMaxExtraCols = maxExtraCols.coerceAtLeast(0)
-    val safeMaxExtraRows = maxExtraRows.coerceAtLeast(0)
+    maxExtraRows: Int = 6
+): OneHandVerticalPlan<T> {
+    val safeCols = cols.coerceIn(3, 6)
+    val maxPinnedEnd = (pinnedBySlot.keys.maxOrNull() ?: -1) + 1
+    val rawEnd = maxOf(maxPinnedEnd, baseSlots)
+    val end = if (rawEnd > 0 && rawEnd % safeCols != 0) {
+        ((rawEnd + safeCols - 1) / safeCols) * safeCols
+    } else rawEnd
 
     val usedIds = mutableSetOf<String>()
-    val initialQueue = ArrayDeque(initialSuggestions)
-    val cells = mutableListOf<OneHandGridCell<T>>()
+    val suggestionsQueue = ArrayDeque(initialSuggestions)
+    val baseCells = mutableListOf<T>()
 
-    val baseCount = cols * rows
-    for (slot in 0 until baseCount) {
-        val pinnedItem = pinnedBySlot[slot]?.takeIf { idOf(it) !in usedIds }
+    for (position in 0 until end) {
+        val pinnedItem = pinnedBySlot[position]?.takeIf { idOf(it) !in usedIds }
         val item = pinnedItem ?: run {
             var candidate: T? = null
-            while (initialQueue.isNotEmpty() && candidate == null) {
-                val next = initialQueue.removeFirst()
+            while (suggestionsQueue.isNotEmpty() && candidate == null) {
+                val next = suggestionsQueue.removeFirst()
                 if (idOf(next) !in usedIds) {
                     candidate = next
                 }
@@ -54,76 +43,24 @@ internal fun <T> buildOneHandGridPlan(
             candidate
         } ?: continue
         usedIds += idOf(item)
-        cells += OneHandGridCell(
-            item = item,
-            colFromThumb = slot % cols,
-            rowFromBottom = slot / cols,
-            baseSlot = slot,
-            isExtra = false
-        )
+        baseCells += item
     }
 
-    val extraQueue = ArrayDeque(
-        extraFrequent.asSequence()
-            .filter { idOf(it) !in usedIds }
-            .distinctBy(idOf)
-            .toList()
-    )
+    val maxExtras = maxExtraRows.coerceAtLeast(0) * safeCols
+    val extraCandidates = extraFrequent.asSequence()
+        .filter { idOf(it) !in usedIds }
+        .distinctBy(idOf)
+        .take(maxExtras)
+        .toList()
 
-    val maxRing = maxOf(safeMaxExtraCols, safeMaxExtraRows)
-    for (d in 1..maxRing) {
-        if (extraQueue.isEmpty()) break
-        val topCoords = if (d <= safeMaxExtraRows) {
-            (0 until cols).map { c -> c to (rows + d - 1) }
-        } else {
-            emptyList()
-        }
-        val sideCoords = if (d <= safeMaxExtraCols) {
-            (0 until rows).map { r -> (cols + d - 1) to r }
-        } else {
-            emptyList()
-        }
-
-        val ringCoords = mutableListOf<Pair<Int, Int>>()
-        val stripMax = maxOf(topCoords.size, sideCoords.size)
-        for (i in 0 until stripMax) {
-            topCoords.getOrNull(i)?.let(ringCoords::add)
-            sideCoords.getOrNull(i)?.let(ringCoords::add)
-        }
-
-        val cornerCoords = mutableListOf<Pair<Int, Int>>()
-        for (c in cols until (cols + safeMaxExtraCols)) {
-            for (r in rows until (rows + safeMaxExtraRows)) {
-                if (maxOf(c - cols + 1, r - rows + 1) == d) {
-                    cornerCoords += c to r
-                }
-            }
-        }
-        cornerCoords.sortBy { (c, r) -> (c - cols) + (r - rows) }
-        ringCoords += cornerCoords
-
-        for ((c, r) in ringCoords) {
-            if (extraQueue.isEmpty()) break
-            val item = extraQueue.removeFirst()
-            usedIds += idOf(item)
-            cells += OneHandGridCell(
-                item = item,
-                colFromThumb = c,
-                rowFromBottom = r,
-                baseSlot = null,
-                isExtra = true
-            )
-        }
+    val extraFrequentCells = if (extraCandidates.size >= safeCols) {
+        extraCandidates.take((extraCandidates.size / safeCols) * safeCols)
+    } else {
+        extraCandidates
     }
 
-    val populatedExtraCols = (cells.maxOfOrNull { it.colFromThumb }?.minus(cols - 1) ?: 0).coerceAtLeast(0)
-    val populatedExtraRows = (cells.maxOfOrNull { it.rowFromBottom }?.minus(rows - 1) ?: 0).coerceAtLeast(0)
-
-    return OneHandGridPlan(
-        cells = cells,
-        baseCols = cols,
-        baseRows = rows,
-        extraCols = populatedExtraCols,
-        extraRows = populatedExtraRows
+    return OneHandVerticalPlan(
+        baseCells = baseCells,
+        extraFrequentCells = extraFrequentCells
     )
 }
