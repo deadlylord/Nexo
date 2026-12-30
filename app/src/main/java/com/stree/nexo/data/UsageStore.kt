@@ -7,8 +7,34 @@ import android.app.usage.UsageStatsManager
 import android.os.Process
 import java.util.Calendar
 
+internal fun rankUsageIds(
+    ids: Collection<String>,
+    limit: Int,
+    primaryScore: (String) -> Long,
+    tieBreaker: (String) -> Long = { 0L }
+): List<String> {
+    if (limit <= 0 || ids.isEmpty()) return emptyList()
+    data class ScoredId(val id: String, val primary: Long, val tie: Long)
+    val scored = ArrayList<ScoredId>(ids.size)
+    for (id in ids) {
+        val primary = primaryScore(id)
+        if (primary > 0L) {
+            scored += ScoredId(id, primary, tieBreaker(id))
+        }
+    }
+    scored.sortWith(
+        compareByDescending<ScoredId> { it.primary }
+            .thenByDescending { it.tie }
+    )
+    return scored.take(limit).map { it.id }
+}
+
 class UsageStore(private val context: Context) {
-    companion object { private val importLock = Any() }
+    companion object {
+        private val importLock = Any()
+        private const val INCREMENTAL_THROTTLE_MS = 15_000L
+        @Volatile private var lastImportMs: Long = 0L
+    }
     private val prefs = context.getSharedPreferences("nexo_usage", Context.MODE_PRIVATE)
     @Volatile private var externalEnabled = hasUsageAccess()
 
@@ -48,7 +74,7 @@ class UsageStore(private val context: Context) {
      * móvil de 7 días para que Frecuentes evolucione con el uso real y no quede congelado;
      * entre reconstrucciones importa incrementalmente desde la última marca.
      */
-    fun importDeviceUsage() {
+    fun importDeviceUsage(force: Boolean = false) {
         synchronized(importLock) {
             externalEnabled = hasUsageAccess()
             if (!externalEnabled) return
@@ -56,6 +82,9 @@ class UsageStore(private val context: Context) {
             val windowMs = 7L * 24 * 60 * 60 * 1000
             val lastRebuild = prefs.getLong("usage_last_rebuild", 0L)
             val fullRebuild = now - lastRebuild > 6L * 60 * 60 * 1000
+            if (!force && !fullRebuild && now - lastImportMs < INCREMENTAL_THROTTLE_MS) {
+                return
+            }
             val since = if (fullRebuild) {
                 now - windowMs
             } else {
@@ -101,35 +130,64 @@ class UsageStore(private val context: Context) {
             }
             hours.forEach { (key, value) -> editor.putInt(key, value) }
             editor.apply()
+            lastImportMs = now
         }
     }
 
     fun forCurrentHour(ids: Collection<String>, limit: Int): List<String> {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val prevHour = (hour + 23) % 24
+        val nextHour = (hour + 1) % 24
         val external = externalEnabled
-        fun hourCount(id: String, h: Int): Int = if (external && id.startsWith("app:")) {
-            prefs.getInt("external_hour_${h}_$id", 0)
-        } else prefs.getInt("hour_${h}_$id", 0)
-        fun score(id: String) = hourCount(id, hour) * 3 +
-            hourCount(id, (hour + 23) % 24) + hourCount(id, (hour + 1) % 24)
-        return ids.filter { score(it) > 0 }.sortedWith(compareByDescending<String> { score(it) }
-            .thenByDescending { lastUsed(it) }).take(limit)
+        val snapshot = prefs.all
+        fun hourCount(id: String, h: Int): Int {
+            val key = if (external && id.startsWith("app:")) "external_hour_${h}_$id" else "hour_${h}_$id"
+            return (snapshot[key] as? Int) ?: 0
+        }
+        fun lastUsedFromSnapshot(id: String): Long {
+            val local = (snapshot["time_$id"] as? Long) ?: 0L
+            val ext = if (external) (snapshot["external_time_$id"] as? Long) ?: 0L else 0L
+            return maxOf(local, ext)
+        }
+        return rankUsageIds(
+            ids = ids,
+            limit = limit,
+            primaryScore = { id ->
+                (hourCount(id, hour) * 3 + hourCount(id, prevHour) + hourCount(id, nextHour)).toLong()
+            },
+            tieBreaker = ::lastUsedFromSnapshot
+        )
     }
 
-    fun recent(ids: Collection<String>, limit: Int): List<String> =
-        ids.asSequence()
-            .filter { lastUsed(it) > 0L }
-            .sortedByDescending { lastUsed(it) }
-            .take(limit)
-            .toList()
+    fun recent(ids: Collection<String>, limit: Int): List<String> {
+        val external = externalEnabled
+        val snapshot = prefs.all
+        return rankUsageIds(
+            ids = ids,
+            limit = limit,
+            primaryScore = { id ->
+                val local = (snapshot["time_$id"] as? Long) ?: 0L
+                val ext = if (external) (snapshot["external_time_$id"] as? Long) ?: 0L else 0L
+                maxOf(local, ext)
+            }
+        )
+    }
 
-    fun frequent(ids: Collection<String>, limit: Int): List<String> =
-        ids.asSequence()
-            .filter { count(it) > 0 }
-            .sortedWith(
-                compareByDescending<String> { count(it) }
-                    .thenByDescending { lastUsed(it) }
-            )
-            .take(limit)
-            .toList()
+    fun frequent(ids: Collection<String>, limit: Int): List<String> {
+        val external = externalEnabled
+        val snapshot = prefs.all
+        return rankUsageIds(
+            ids = ids,
+            limit = limit,
+            primaryScore = { id ->
+                val key = if (external && id.startsWith("app:")) "external_count_$id" else "count_$id"
+                ((snapshot[key] as? Int) ?: 0).toLong()
+            },
+            tieBreaker = { id ->
+                val local = (snapshot["time_$id"] as? Long) ?: 0L
+                val ext = if (external) (snapshot["external_time_$id"] as? Long) ?: 0L else 0L
+                maxOf(local, ext)
+            }
+        )
+    }
 }

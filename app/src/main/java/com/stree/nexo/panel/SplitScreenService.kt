@@ -223,6 +223,10 @@ class SplitScreenService : AccessibilityService() {
     }
 
     private fun inspectFloatingWindows(eventPkg: String?) {
+        if (!com.stree.nexo.data.Prefs.floatingBubbleEnabled(applicationContext)) {
+            clearFloatingWindowTracking()
+            return
+        }
         val entries = com.stree.nexo.floating.FloatingWindowRegistry.entries.value
         if (entries.isEmpty()) {
             clearFloatingWindowTracking()
@@ -341,7 +345,7 @@ class SplitScreenService : AccessibilityService() {
                 (System.currentTimeMillis() - lastCaptionActionMs) <= CAPTION_ACTION_WINDOW_MS
             lastCaptionAction = FreeformCaptionAction.NONE
 
-            if (recentMinimize) {
+            if (recentMinimize && com.stree.nexo.data.Prefs.floatingBubbleEnabled(applicationContext)) {
                 com.stree.nexo.floating.FloatingWindowRegistry.markMinimized(applicationContext, pkg)
             } else {
                 com.stree.nexo.floating.FloatingWindowRegistry.remove(applicationContext, pkg)

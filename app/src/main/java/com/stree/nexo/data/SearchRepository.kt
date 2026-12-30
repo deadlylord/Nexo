@@ -15,9 +15,34 @@ data class IndexResult(
 class SearchRepository(context: Context) {
     companion object {
         @Volatile private var cachedBase: IndexResult? = null
+        @Volatile private var cachedBaseBuiltAtMs: Long = 0L
+        @Volatile private var cachedBaseIsFull: Boolean = false
+        private val buildLock = Any()
+
+        internal const val CACHE_FRESH_MS = 60_000L
+
+        internal fun isFreshTimestamp(
+            builtAtMs: Long,
+            nowMs: Long,
+            isFull: Boolean,
+            maxAgeMs: Long = CACHE_FRESH_MS
+        ): Boolean = isFull && builtAtMs > 0L && (nowMs - builtAtMs) in 0 until maxAgeMs
+
+        fun isCacheFresh(maxAgeMs: Long = CACHE_FRESH_MS): Boolean =
+            cachedBase != null && isFreshTimestamp(
+                builtAtMs = cachedBaseBuiltAtMs,
+                nowMs = System.currentTimeMillis(),
+                isFull = cachedBaseIsFull,
+                maxAgeMs = maxAgeMs
+            )
 
         fun invalidateCache() {
-            cachedBase = null
+            synchronized(buildLock) {
+                cachedBase = null
+                cachedBaseBuiltAtMs = 0L
+                cachedBaseIsFull = false
+            }
+            AppIconCache.clear()
         }
     }
 
@@ -36,27 +61,64 @@ class SearchRepository(context: Context) {
         )
     }
 
-    fun buildIndex(): IndexResult {
-        runCatching { usage.importDeviceUsage() }
+    fun buildFastIndex(): IndexResult {
         val apps = appIndexer.loadApps()
-        val shortcutResult = appIndexer.loadShortcuts(apps)
         val settings = SettingsActions.items()
-
-        val contacts = if (Prefs.contactsEnabled(appContext)) {
-            contactsIndexer.load()
-        } else {
-            emptyList()
-        }
-
-        val custom = customStore.all().map { it.toSearchItem(appContext) }
-
-        val base = IndexResult(
-            items = apps + shortcutResult.items + settings + contacts,
-            shortcutsBlocked = shortcutResult.blocked,
+        val custom = customItems()
+        val fastBase = IndexResult(
+            items = apps + settings,
+            shortcutsBlocked = false,
             contactsPermission = contactsIndexer.hasPermission()
         )
-        cachedBase = base
-        return base.copy(items = base.items + custom)
+        synchronized(buildLock) {
+            if (cachedBase == null) {
+                cachedBase = fastBase
+            }
+        }
+        return fastBase.copy(items = fastBase.items + custom)
+    }
+
+    fun buildIndex(
+        preloadedApps: List<SearchItem>? = null,
+        force: Boolean = false
+    ): IndexResult {
+        synchronized(buildLock) {
+            if (!force && preloadedApps == null && isCacheFresh(maxAgeMs = 5_000L)) {
+                cachedIndex()?.let { return it }
+            }
+            runCatching { usage.importDeviceUsage(force = force) }
+            val apps = preloadedApps ?: appIndexer.loadApps()
+            val shortcutResult = appIndexer.loadShortcuts(apps)
+            val settings = SettingsActions.items()
+
+            val contacts = if (Prefs.contactsEnabled(appContext)) {
+                contactsIndexer.load()
+            } else {
+                emptyList()
+            }
+
+            val custom = customItems()
+
+            val base = IndexResult(
+                items = apps + shortcutResult.items + settings + contacts,
+                shortcutsBlocked = shortcutResult.blocked,
+                contactsPermission = contactsIndexer.hasPermission()
+            )
+            cachedBase = base
+            cachedBaseBuiltAtMs = System.currentTimeMillis()
+            cachedBaseIsFull = true
+            return base.copy(items = base.items + custom)
+        }
+    }
+
+    fun prewarmIfNeeded() {
+        if (isCacheFresh()) return
+        if (cachedBase == null) {
+            val fast = buildFastIndex()
+            buildIndex(preloadedApps = fast.items.filter { it.type == ItemType.APP })
+        } else {
+            buildIndex()
+        }
     }
 
     fun customShortcuts(): List<CustomShortcut> = customStore.all()
@@ -161,27 +223,8 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
     } else {
         null
     }
-    val icon = if (isPair) {
-        val first = uri.getQueryParameter("first")
-        val second = uri.getQueryParameter("second")
-        if (!first.isNullOrBlank() && !second.isNullOrBlank()) {
-            runCatching {
-                AppPairDrawable(
-                    context.packageManager.getApplicationIcon(first),
-                    context.packageManager.getApplicationIcon(second)
-                )
-            }.getOrNull()
-        } else null
-    } else if (isFolder) {
-        val icons = uri?.getQueryParameters("app").orEmpty().take(4).mapNotNull { pkg ->
-            runCatching { context.packageManager.getApplicationIcon(pkg) }.getOrNull()
-        }
-        if (icons.isEmpty()) ContextCompat.getDrawable(context, R.drawable.ic_folder)
-        else FolderPreviewDrawable(icons)
-    } else if (isAppShortcut) {
-        uri?.getQueryParameter("package")?.let { packageName ->
-            runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
-        }
+    val shortcutPackage = if (isAppShortcut) {
+        uri?.getQueryParameter("package")?.takeIf { it.isNotBlank() }
     } else null
 
     val isCallContact = isTelephone || (isContact && !isWhatsAppContact && !isTelegramContact)
@@ -229,8 +272,9 @@ private fun CustomShortcut.toSearchItem(context: Context): SearchItem {
                 append(number.orEmpty())
             }
         },
-        icon = icon,
+        icon = null,
         intent = intent,
+        packageName = shortcutPackage,
         phoneNumber = number,
         photoUri = if (isContact) uri?.getQueryParameter("photo")?.takeIf { it.isNotBlank() } else null
     )

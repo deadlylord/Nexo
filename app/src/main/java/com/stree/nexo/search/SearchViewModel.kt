@@ -27,23 +27,33 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
 
+    private data class DerivedSections(
+        val sections: List<ResultSection>,
+        val frequentApps: List<SearchItem>,
+        val recentApps: List<SearchItem>
+    )
+
     private var currentItems: List<SearchItem> = emptyList()
     private var refreshing = false
-    private var lastBuildAt = 0L
 
     init {
         repository.cachedIndex()?.let { cached ->
             currentItems = cached.items
+            val pinnedIds = repository.pinnedIds
+            val pinnedOrder = repository.pinnedOrder
+            val derived = computeDerived(cached.items, "", pinnedIds, pinnedOrder)
             _state.value = SearchUiState(
+                sections = derived.sections,
                 allItems = cached.items,
+                frequentApps = derived.frequentApps,
+                recentApps = derived.recentApps,
                 loading = false,
                 contactsPermission = cached.contactsPermission,
                 shortcutsBlocked = cached.shortcutsBlocked,
-                pinnedIds = repository.pinnedIds,
-                pinnedOrder = repository.pinnedOrder,
+                pinnedIds = pinnedIds,
+                pinnedOrder = pinnedOrder,
                 pinnedSlots = repository.pinnedSlots
             )
-            recompute("")
         }
         refresh()
         viewModelScope.launch {
@@ -51,7 +61,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 delay(60_000)
                 if (_state.subscriptionCount.value > 0) {
                     withContext(Dispatchers.IO) { runCatching { repository.usage.importDeviceUsage() } }
-                    recompute(_state.value.query)
+                    recomputeAsync(_state.value.query)
                 }
             }
         }
@@ -59,47 +69,104 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refresh(force: Boolean = false) {
         if (refreshing) return
-        // Al reabrir el panel se reutiliza el índice reciente: reconstruirlo en
-        // cada apertura consumía CPU justo cuando el panel debía aparecer.
-        if (!force && currentItems.isNotEmpty() &&
-            System.currentTimeMillis() - lastBuildAt < 30_000L
-        ) {
+        // Reutiliza el índice reciente de proceso para que reabrir SearchActivity sea instantáneo.
+        if (!force && currentItems.isNotEmpty() && SearchRepository.isCacheFresh()) {
             refreshUsage()
             return
         }
         refreshing = true
 
         viewModelScope.launch {
-            _state.update { it.copy(loading = currentItems.isEmpty(), error = null) }
+            try {
+                if (currentItems.isEmpty()) {
+                    _state.update { it.copy(loading = true, error = null) }
+                    val fastResult = runCatching {
+                        withContext(Dispatchers.IO) { repository.buildFastIndex() }
+                    }
+                    val fast = fastResult.getOrElse { error ->
+                        _state.update {
+                            it.copy(
+                                loading = false,
+                                error = error.message ?: "No se pudo cargar el índice"
+                            )
+                        }
+                        return@launch
+                    }
+                    currentItems = fast.items
+                    val fastPinnedIds = repository.pinnedIds
+                    val fastPinnedOrder = repository.pinnedOrder
+                    val fastPinnedSlots = repository.pinnedSlots
+                    val fastDerived = withContext(Dispatchers.Default) {
+                        computeDerived(fast.items, _state.value.query, fastPinnedIds, fastPinnedOrder)
+                    }
+                    _state.update {
+                        it.copy(
+                            sections = fastDerived.sections,
+                            allItems = fast.items,
+                            frequentApps = fastDerived.frequentApps,
+                            recentApps = fastDerived.recentApps,
+                            loading = false,
+                            contactsPermission = fast.contactsPermission,
+                            shortcutsBlocked = fast.shortcutsBlocked,
+                            pinnedIds = fastPinnedIds,
+                            pinnedOrder = fastPinnedOrder,
+                            pinnedSlots = fastPinnedSlots,
+                            error = null
+                        )
+                    }
 
-            runCatching {
-                withContext(Dispatchers.IO) { repository.buildIndex() }
-            }.onSuccess { result ->
-                currentItems = result.items
-                lastBuildAt = System.currentTimeMillis()
-                _state.update {
-                    it.copy(
-                        allItems = result.items,
-                        loading = false,
-                        contactsPermission = result.contactsPermission,
-                        shortcutsBlocked = result.shortcutsBlocked,
-                        pinnedIds = repository.pinnedIds,
-                        pinnedOrder = repository.pinnedOrder,
-                        pinnedSlots = repository.pinnedSlots,
-                        error = null
-                    )
+                    val preloadedApps = fast.items.filter { it.type == ItemType.APP }
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            repository.buildIndex(preloadedApps = preloadedApps, force = force)
+                        }
+                    }.onSuccess { full ->
+                        applyFullIndex(full)
+                    }
+                } else {
+                    runCatching {
+                        withContext(Dispatchers.IO) { repository.buildIndex(force = force) }
+                    }.onSuccess { full ->
+                        applyFullIndex(full)
+                    }.onFailure { error ->
+                        if (currentItems.isEmpty()) {
+                            _state.update {
+                                it.copy(
+                                    loading = false,
+                                    error = error.message ?: "No se pudo cargar el índice"
+                                )
+                            }
+                        }
+                    }
                 }
-                recompute(_state.value.query)
-            }.onFailure { error ->
-                _state.update {
-                    it.copy(
-                        loading = false,
-                        error = error.message ?: "No se pudo cargar el índice"
-                    )
-                }
+            } finally {
+                refreshing = false
             }
+        }
+    }
 
-            refreshing = false
+    private suspend fun applyFullIndex(result: com.stree.nexo.data.IndexResult) {
+        currentItems = result.items
+        val pinnedIds = repository.pinnedIds
+        val pinnedOrder = repository.pinnedOrder
+        val pinnedSlots = repository.pinnedSlots
+        val derived = withContext(Dispatchers.Default) {
+            computeDerived(result.items, _state.value.query, pinnedIds, pinnedOrder)
+        }
+        _state.update {
+            it.copy(
+                sections = derived.sections,
+                allItems = result.items,
+                frequentApps = derived.frequentApps,
+                recentApps = derived.recentApps,
+                loading = false,
+                contactsPermission = result.contactsPermission,
+                shortcutsBlocked = result.shortcutsBlocked,
+                pinnedIds = pinnedIds,
+                pinnedOrder = pinnedOrder,
+                pinnedSlots = pinnedSlots,
+                error = null
+            )
         }
     }
 
@@ -184,31 +251,83 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshUsage() {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { repository.usage.importDeviceUsage() } }
-            recompute(_state.value.query)
+            recomputeAsync(_state.value.query)
         }
     }
 
     private fun recompute(query: String) {
-        syncPinnedState()
-        val pinnedIds = _state.value.pinnedIds
-        val pinnedOrder = _state.value.pinnedOrder
-        val sections = if (query.isBlank()) {
-            idleSections(currentItems, pinnedIds, pinnedOrder)
-        } else {
-            searchSections(currentItems, query, pinnedIds, pinnedOrder)
+        val pinnedIds = repository.pinnedIds
+        val pinnedOrder = repository.pinnedOrder
+        val pinnedSlots = repository.pinnedSlots
+        val derived = computeDerived(currentItems, query, pinnedIds, pinnedOrder)
+        _state.update {
+            it.copy(
+                pinnedIds = pinnedIds,
+                pinnedOrder = pinnedOrder,
+                pinnedSlots = pinnedSlots,
+                sections = derived.sections,
+                frequentApps = derived.frequentApps,
+                recentApps = derived.recentApps
+            )
         }
-        val unpinnedApps = currentItems.filter { it.type == ItemType.APP && it.id !in pinnedIds }
-        val appById = unpinnedApps.associateBy { it.id }
-        val appIds = unpinnedApps.map { it.id }
-        val byFrequent = repository.usage.frequent(appIds, appIds.size).mapNotNull { appById[it] }
-        val byRecent = repository.usage.recent(appIds, appIds.size).mapNotNull { appById[it] }
+    }
+
+    private suspend fun recomputeAsync(query: String) {
+        val items = currentItems
+        val pinnedIds = repository.pinnedIds
+        val pinnedOrder = repository.pinnedOrder
+        val pinnedSlots = repository.pinnedSlots
+        val derived = withContext(Dispatchers.Default) {
+            computeDerived(items, query, pinnedIds, pinnedOrder)
+        }
+        if (query != _state.value.query || items !== currentItems) return
+        _state.update {
+            it.copy(
+                pinnedIds = pinnedIds,
+                pinnedOrder = pinnedOrder,
+                pinnedSlots = pinnedSlots,
+                sections = derived.sections,
+                frequentApps = derived.frequentApps,
+                recentApps = derived.recentApps
+            )
+        }
+    }
+
+    private fun computeDerived(
+        items: List<SearchItem>,
+        query: String,
+        pinnedIds: Set<String>,
+        pinnedOrder: List<String>
+    ): DerivedSections {
+        val apps = items.filter { it.type == ItemType.APP }
+        val appIds = apps.map { it.id }
+        val recentAppIds = repository.usage.recent(appIds, appIds.size)
+        val frequentAppIds = repository.usage.frequent(appIds, appIds.size)
+
+        val sections = if (query.isBlank()) {
+            idleSections(items, apps, appIds, recentAppIds, frequentAppIds, pinnedIds, pinnedOrder)
+        } else {
+            searchSections(items, query, pinnedIds, pinnedOrder)
+        }
+        val unpinnedById = apps.filterNot { it.id in pinnedIds }.associateBy { it.id }
+        val unpinnedApps = unpinnedById.values.toList()
+        val byFrequent = frequentAppIds.mapNotNull { unpinnedById[it] }
+        val byRecent = recentAppIds.mapNotNull { unpinnedById[it] }
         val frequentApps = (byFrequent + byRecent + unpinnedApps).distinctBy { it.id }
         val recentApps = (byRecent + byFrequent + unpinnedApps).distinctBy { it.id }
-        _state.update { it.copy(sections = sections, frequentApps = frequentApps, recentApps = recentApps) }
+        return DerivedSections(
+            sections = sections,
+            frequentApps = frequentApps,
+            recentApps = recentApps
+        )
     }
 
     private fun idleSections(
         items: List<SearchItem>,
+        apps: List<SearchItem>,
+        appIds: List<String>,
+        recentAppIds: List<String>,
+        frequentAppIds: List<String>,
         pinnedIds: Set<String>,
         pinnedOrder: List<String>
     ): List<ResultSection> {
@@ -220,27 +339,25 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             .sortedBy { orderIndex[it.id] ?: Int.MAX_VALUE }
         val pinnedShown = pinned.map { it.id }.toSet()
 
-        val apps = items.filter { it.type == ItemType.APP }
         val settings = items.filter { it.type == ItemType.SETTING }
         val custom = items
             .filter { it.type == ItemType.CUSTOM && it.id !in pinnedShown }
 
-        val ids = apps.map { it.id }
-
-        val recent = repository.usage.recent(ids, ids.size)
+        val recent = recentAppIds
             .mapNotNull { byId[it] }
             .filterNot { it.id in pinnedShown }
             .take(15)
 
-        val hourly = repository.usage.forCurrentHour(ids, 4).mapNotNull { byId[it] }
+        val hourly = repository.usage.forCurrentHour(appIds, 4).mapNotNull { byId[it] }
             .filterNot { it.id in pinnedShown }
 
-        val frequent = repository.usage.frequent(ids, ids.size)
+        val recentAndHourlyIds = (recent + hourly).mapTo(HashSet()) { it.id }
+        val frequent = frequentAppIds
             .mapNotNull { byId[it] }
-            .filterNot { candidate -> candidate.id in pinnedShown || (recent + hourly).any { it.id == candidate.id } }
+            .filterNot { candidate -> candidate.id in pinnedShown || candidate.id in recentAndHourlyIds }
             .take(20)
 
-        val highlighted = pinnedShown + (recent + frequent + hourly).map { it.id }
+        val highlighted = pinnedShown + recentAndHourlyIds + frequent.map { it.id }
         val appSuggestions = apps
             .filterNot { it.id in highlighted }
             .take(30)
@@ -253,8 +370,9 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         if (hourly.isNotEmpty()) {
             sections += ResultSection("Para esta hora", hourly)
         }
+        val hourlyIds = hourly.mapTo(HashSet()) { it.id }
         if (recent.isNotEmpty()) {
-            sections += ResultSection("Recientes", recent.filterNot { candidate -> hourly.any { it.id == candidate.id } })
+            sections += ResultSection("Recientes", recent.filterNot { it.id in hourlyIds })
         }
         if (frequent.isNotEmpty()) {
             sections += ResultSection("Frecuentes", frequent)

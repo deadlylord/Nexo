@@ -73,6 +73,7 @@ object FloatingWindowRegistry {
 
     fun registerMinimized(context: Context, packageName: String) {
         if (packageName.isBlank() || packageName == context.packageName) return
+        if (!Prefs.floatingBubbleEnabled(context)) return
         val label = resolveAppLabel(context, packageName)
         _entries.update { current ->
             val existing = current.firstOrNull { it.packageName == packageName }
@@ -89,6 +90,7 @@ object FloatingWindowRegistry {
     }
 
     fun markMinimized(context: Context, packageName: String) {
+        if (!Prefs.floatingBubbleEnabled(context)) return
         var changed = false
         _entries.update { list ->
             val target = list.firstOrNull { it.packageName == packageName } ?: return@update list
@@ -111,18 +113,22 @@ object FloatingWindowRegistry {
      */
     fun minimizeSingleApp(context: Context, packageName: String) {
         val appContext = context.applicationContext
-        markMinimized(appContext, packageName)
+        if (Prefs.floatingBubbleEnabled(appContext)) {
+            markMinimized(appContext, packageName)
+        }
         if (!com.stree.nexo.panel.SplitScreenService.performMinimizeFloatingWindow(packageName)) {
             EdgePanelService.minimizeToBackground(appContext)
         }
     }
 
     fun markAllMinimized(context: Context) {
+        if (!Prefs.floatingBubbleEnabled(context)) return
         _entries.update { list -> list.map { it.copy(minimized = true) } }
         EdgePanelService.syncFloatingBubble(context)
     }
 
     fun updateObservedBounds(context: Context, packageName: String, bounds: Rect) {
+        if (!Prefs.floatingBubbleEnabled(context)) return
         val current = _entries.value.firstOrNull { it.packageName == packageName && !it.minimized } ?: return
         if (current.lastBounds == bounds) return
         _entries.update { list ->

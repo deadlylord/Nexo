@@ -575,6 +575,9 @@ class EdgePanelService : Service() {
         if (!isPausedForPrivacy) {
             floatingBubble.sync()
         }
+        gestureScope.launch(Dispatchers.IO) {
+            runCatching { com.stree.nexo.data.SearchRepository(applicationContext).prewarmIfNeeded() }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -2956,6 +2959,14 @@ class EdgePanelService : Service() {
     }
 
     private fun minimizeCurrentAppToBubble() {
+        if (!Prefs.floatingBubbleEnabled(this)) {
+            Toast.makeText(
+                this,
+                "La burbuja flotante de Nexo está desactivada en Ajustes",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
         Haptics.perform(this, strong = true)
         if (!UsageStore(this).hasUsageAccess()) {
             val existing = FloatingWindowRegistry.entries.value.firstOrNull()
@@ -3549,6 +3560,10 @@ class EdgePanelService : Service() {
             val running = instance
             if (running != null) {
                 running.gestureHandler.post {
+                    if (!Prefs.floatingBubbleEnabled(running)) {
+                        running.floatingBubble.hide()
+                        return@post
+                    }
                     running.floatingBubble.setSuppressed(isPausedForPrivacy || hostUiVisible || panelUiVisible)
                     if (!isPausedForPrivacy) {
                         running.floatingBubble.sync()

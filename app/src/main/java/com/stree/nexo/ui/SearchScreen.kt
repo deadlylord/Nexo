@@ -227,7 +227,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.stree.nexo.data.FolderPreviewDrawable
+import androidx.compose.ui.graphics.ImageBitmap
+import com.stree.nexo.data.AppIconCache
 import com.stree.nexo.data.ItemType
 import com.stree.nexo.data.PanelSide
 import com.stree.nexo.data.PanelStyle
@@ -513,7 +514,8 @@ fun SearchBody(
     isActivePage: Boolean = true,
     reopenNonce: Int = 0,
     smoothResetToken: Int = 0,
-    onScrollAwayChange: ((Boolean) -> Unit)? = null
+    onScrollAwayChange: ((Boolean) -> Unit)? = null,
+    resolvedIconSize: Dp? = null
 ) {
     when {
         state.loading && state.allItems.isEmpty() -> {
@@ -947,6 +949,7 @@ fun SearchBody(
                                 pinned = item.id in state.pinnedIds,
                                 showLabel = showTileLabels,
                                 iconScale = tileIconScale,
+                                resolvedIconSize = resolvedIconSize,
                                 onClick = open,
                                 onDoubleClick = if (ItemLauncher.canOpenFloating(item)
                                 ) {
@@ -1068,6 +1071,7 @@ fun SearchBody(
                                     pinned = false,
                                     showLabel = showTileLabels,
                                     iconScale = tileIconScale,
+                                    resolvedIconSize = resolvedIconSize,
                                     onClick = { onItemClick(item) },
                                     onDoubleClick = if (ItemLauncher.canOpenFloating(item)) {
                                         { onOpenFloating(item) }
@@ -1395,6 +1399,7 @@ private fun ResultTile(
     pinned: Boolean,
     showLabel: Boolean,
     iconScale: Float = 1f,
+    resolvedIconSize: Dp? = null,
     onClick: () -> Unit,
     onDoubleClick: (() -> Unit)?,
     onLongClick: (() -> Unit)?
@@ -1407,64 +1412,18 @@ private fun ResultTile(
             .padding(horizontal = 1.dp, vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        BoxWithConstraints {
-            val scale = iconScale.coerceIn(0.75f, 1.35f)
-            // La base depende del ancho real de la celda: con menos columnas
-            // los iconos crecen y con más columnas se reducen.
-            val base = (maxWidth * 0.58f).coerceIn(26.dp, 50.dp)
-            val iconSize = (base * scale).coerceAtMost((maxWidth * 0.80f).coerceAtLeast(22.dp))
-            ItemIcon(item, size = iconSize)
-
-            if (pinned) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = 4.dp, y = (-4).dp)
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surface),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Star,
-                        contentDescription = "Anclada",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
+        if (resolvedIconSize != null) {
+            Box {
+                ResultTileIconContent(item = item, pinned = pinned, iconSize = resolvedIconSize)
             }
-            if (item.type == ItemType.CONTACT || item.isPersonShortcut()) {
-                val whatsapp = item.isWhatsAppShortcut()
-                val telegram = item.isTelegramShortcut()
-                val badgeBg = when {
-                    whatsapp -> Color(0xFF128C46)
-                    telegram -> Color(0xFF26A5E4)
-                    else -> MaterialTheme.colorScheme.primary
-                }
-                val badgeRes = when {
-                    whatsapp -> R.drawable.ic_whatsapp_chat
-                    telegram -> R.drawable.ic_telegram_chat
-                    else -> R.drawable.ic_phone
-                }
-                val badgeDesc = when {
-                    whatsapp -> "WhatsApp"
-                    telegram -> "Telegram"
-                    else -> "Teléfono"
-                }
-                val badgeTint = if (whatsapp || telegram) Color.White else MaterialTheme.colorScheme.onPrimary
-                Box(
-                    Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)
-                        .size(17.dp).clip(CircleShape)
-                        .background(badgeBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painterResource(badgeRes),
-                        badgeDesc,
-                        tint = badgeTint,
-                        modifier = Modifier.size(if (telegram) 10.dp else 12.dp)
-                    )
-                }
+        } else {
+            BoxWithConstraints {
+                val scale = iconScale.coerceIn(0.75f, 1.35f)
+                // La base depende del ancho real de la celda: con menos columnas
+                // los iconos crecen y con más columnas se reducen.
+                val base = (maxWidth * 0.58f).coerceIn(26.dp, 50.dp)
+                val iconSize = (base * scale).coerceAtMost((maxWidth * 0.80f).coerceAtLeast(22.dp))
+                ResultTileIconContent(item = item, pinned = pinned, iconSize = iconSize)
             }
         }
 
@@ -1488,28 +1447,96 @@ private fun ResultTile(
     }
 }
 
-private val itemIconBitmapCache = android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(180)
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ResultTileIconContent(
+    item: SearchItem,
+    pinned: Boolean,
+    iconSize: Dp
+) {
+    ItemIcon(item, size = iconSize)
+
+    if (pinned) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 4.dp, y = (-4).dp)
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Star,
+                contentDescription = "Anclada",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+    if (item.type == ItemType.CONTACT || item.isPersonShortcut()) {
+        val whatsapp = item.isWhatsAppShortcut()
+        val telegram = item.isTelegramShortcut()
+        val badgeBg = when {
+            whatsapp -> Color(0xFF128C46)
+            telegram -> Color(0xFF26A5E4)
+            else -> MaterialTheme.colorScheme.primary
+        }
+        val badgeRes = when {
+            whatsapp -> R.drawable.ic_whatsapp_chat
+            telegram -> R.drawable.ic_telegram_chat
+            else -> R.drawable.ic_phone
+        }
+        val badgeDesc = when {
+            whatsapp -> "WhatsApp"
+            telegram -> "Telegram"
+            else -> "Teléfono"
+        }
+        val badgeTint = if (whatsapp || telegram) Color.White else MaterialTheme.colorScheme.onPrimary
+        Box(
+            Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp)
+                .size(17.dp).clip(CircleShape)
+                .background(badgeBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painterResource(badgeRes),
+                badgeDesc,
+                tint = badgeTint,
+                modifier = Modifier.size(if (telegram) 10.dp else 12.dp)
+            )
+        }
+    }
+}
 
 @Composable
 internal fun ItemIcon(item: SearchItem, size: Dp = 38.dp) {
     val shape = if (item.type == ItemType.CONTACT || item.isPersonShortcut()) CircleShape else RoundedCornerShape(11.dp)
     val context = LocalContext.current
     val animate = remember { Prefs.animatePanelIcons(context) }
-    var entered by remember(item.id) { mutableStateOf(!animate) }
-    LaunchedEffect(item.id) { entered = true }
-    val entrance by animateFloatAsState(
-        targetValue = if (entered) 1f else 0f,
-        animationSpec = tween(160, easing = PanelMotion.EnterEasing),
-        label = "iconEntrance"
-    )
-    val photo by produceState<android.graphics.Bitmap?>(null, item.photoUri) {
-        value = item.photoUri?.let { uri -> withContext(Dispatchers.IO) { ContactPhotos.load(context, uri) } }
+    val entrance = if (animate) {
+        var entered by remember(item.id) { mutableStateOf(false) }
+        LaunchedEffect(item.id) { entered = true }
+        animateFloatAsState(
+            targetValue = if (entered) 1f else 0f,
+            animationSpec = tween(160, easing = PanelMotion.EnterEasing),
+            label = "iconEntrance"
+        ).value
+    } else {
+        1f
     }
 
-    if (item.intent?.data?.scheme == "nexo-folder") {
+    val scheme = item.intent?.data?.scheme
+    if (scheme == "nexo-folder") {
         FolderTileIcon(item = item, size = size, entrance = entrance)
         return
     }
+
+    val cacheVersion = AppIconCache.version
+    val photo = if (item.photoUri != null) {
+        produceState<android.graphics.Bitmap?>(null, item.photoUri) {
+            value = withContext(Dispatchers.IO) { ContactPhotos.load(context, item.photoUri) }
+        }.value
+    } else null
 
     Box(
         modifier = Modifier
@@ -1523,31 +1550,86 @@ internal fun ItemIcon(item: SearchItem, size: Dp = 38.dp) {
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
         contentAlignment = Alignment.Center
     ) {
-        val drawable = item.icon
-
         if (photo != null) {
-            Image(photo!!.asImageBitmap(), item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else if (drawable != null) {
-            val bitmap = remember(item.id, drawable) {
-                val cacheKey = "${item.id}:${System.identityHashCode(drawable)}"
-                itemIconBitmapCache.get(cacheKey) ?: runCatching {
-                    drawable.toBitmap(96, 96).asImageBitmap()
-                }.getOrNull()?.also { itemIconBitmapCache.put(cacheKey, it) }
-            }
+            Image(photo.asImageBitmap(), item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            return@Box
+        }
 
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap,
-                    contentDescription = item.title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit
-                )
+        if (scheme == "nexo-pair") {
+            val first = item.intent?.data?.getQueryParameter("first").orEmpty()
+            val second = item.intent?.data?.getQueryParameter("second").orEmpty()
+            if (first.isNotBlank() && second.isNotBlank()) {
+                val cachedPair = remember(first, second, cacheVersion) {
+                    AppIconCache.getCachedPairIcon(context, first, second)
+                }
+                val pairState = if (cachedPair != null) {
+                    true to cachedPair
+                } else {
+                    produceState<Pair<Boolean, ImageBitmap?>>(false to null, first, second, cacheVersion) {
+                        value = withContext(Dispatchers.IO) {
+                            true to AppIconCache.loadPairIcon(context, first, second)
+                        }
+                    }.value
+                }
+                val pairBitmap = pairState.second
+                if (pairBitmap != null) {
+                    Image(pairBitmap, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                } else if (pairState.first) {
+                    FallbackIcon(item)
+                }
+                return@Box
+            }
+        }
+
+        val drawable = item.icon
+        if (drawable != null) {
+            val drawableKey = "${item.id}:${System.identityHashCode(drawable)}"
+            val cachedDrawable = remember(drawableKey, cacheVersion) {
+                AppIconCache.getCachedDrawable(drawableKey)
+            }
+            val drawableState = if (cachedDrawable != null) {
+                true to cachedDrawable
             } else {
+                produceState<Pair<Boolean, ImageBitmap?>>(false to null, drawableKey, drawable, cacheVersion) {
+                    value = withContext(Dispatchers.IO) {
+                        true to AppIconCache.loadDrawable(drawableKey, drawable)
+                    }
+                }.value
+            }
+            val bitmap = drawableState.second
+            if (bitmap != null) {
+                Image(bitmap, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            } else if (drawableState.first) {
                 FallbackIcon(item)
             }
-        } else {
-            FallbackIcon(item)
+            return@Box
         }
+
+        val pkg = item.packageName?.takeIf { it.isNotBlank() }
+        if (pkg != null) {
+            val activityName = item.activityName
+            val cachedApp = remember(pkg, activityName, cacheVersion) {
+                AppIconCache.getCachedAppIcon(context, pkg, activityName)
+            }
+            val appState = if (cachedApp != null) {
+                true to cachedApp
+            } else {
+                produceState<Pair<Boolean, ImageBitmap?>>(false to null, pkg, activityName, cacheVersion) {
+                    value = withContext(Dispatchers.IO) {
+                        true to AppIconCache.loadAppIcon(context, pkg, activityName)
+                    }
+                }.value
+            }
+            val bitmap = appState.second
+            if (bitmap != null) {
+                Image(bitmap, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            } else if (appState.first) {
+                FallbackIcon(item)
+            }
+            return@Box
+        }
+
+        FallbackIcon(item)
     }
 }
 
@@ -1555,6 +1637,7 @@ internal fun ItemIcon(item: SearchItem, size: Dp = 38.dp) {
 private fun FolderTileIcon(item: SearchItem, size: Dp, entrance: Float) {
     val context = LocalContext.current
     val revision = Prefs.themeRevision
+    val cacheVersion = AppIconCache.version
     val style = remember(revision) { Prefs.panelStyle(context) }
     val light = remember(revision) { Prefs.panelLightBackground(context) }
     val spec = remember(revision, style, light) { style.visualSpec(context, light = light) }
@@ -1566,11 +1649,20 @@ private fun FolderTileIcon(item: SearchItem, size: Dp, entrance: Float) {
         spec.surfaceVariant.copy(alpha = 0.96f)
     }
     val sheenAlpha = if (style == PanelStyle.LIQUID_GLASS) 0.28f else 0.20f
-    val previewIcons = (item.icon as? FolderPreviewDrawable)?.previewIcons.orEmpty()
-    val bitmaps = remember(item.id, previewIcons) {
-        previewIcons.take(4).mapNotNull { drawable ->
-            runCatching { drawable.toBitmap(48, 48).asImageBitmap() }.getOrNull()
-        }
+    val packages = remember(item.id, item.intent) {
+        item.intent?.data?.getQueryParameters("app").orEmpty().filter { it.isNotBlank() }.take(4)
+    }
+    val cachedBitmaps = remember(packages, cacheVersion) {
+        AppIconCache.getCachedFolderPreviews(context, packages)
+    }
+    val bitmaps = if (cachedBitmaps != null) {
+        cachedBitmaps
+    } else {
+        produceState<List<ImageBitmap>?>(null, packages, cacheVersion) {
+            value = withContext(Dispatchers.IO) {
+                AppIconCache.loadFolderPreviews(context, packages)
+            }
+        }.value
     }
 
     Box(
@@ -1587,6 +1679,9 @@ private fun FolderTileIcon(item: SearchItem, size: Dp, entrance: Float) {
             .border(width = borderWidth, brush = spec.borderBrush, shape = shape),
         contentAlignment = Alignment.Center
     ) {
+        if (bitmaps == null) {
+            return@Box
+        }
         if (bitmaps.isEmpty()) {
             Icon(
                 imageVector = Icons.Filled.Folder,
@@ -2331,7 +2426,9 @@ fun SearchPanel(
                                                     isActivePage = pages.getOrNull(realPageIndex(pagerState.currentPage)) == PanelPage.MAIN,
                                                     reopenNonce = resetNonce,
                                                     smoothResetToken = oneHandResetToken,
-                                                    onPanStateChange = { oneHandPanned = it }
+                                                    onPanStateChange = { oneHandPanned = it },
+                                                    targetPanelWidth = panelSize.width,
+                                                    targetPanelHeight = panelSize.height
                                                 )
                                             }
 
@@ -3042,7 +3139,9 @@ private fun SearchPage(
     isActivePage: Boolean = true,
     reopenNonce: Int = 0,
     smoothResetToken: Int = 0,
-    onPanStateChange: (Boolean) -> Unit = {}
+    onPanStateChange: (Boolean) -> Unit = {},
+    targetPanelWidth: Dp = Dp.Unspecified,
+    targetPanelHeight: Dp = Dp.Unspecified
 ) {
     Column(if (wrapHeight) Modifier.fillMaxWidth() else Modifier.fillMaxSize()) {
 
@@ -3065,14 +3164,10 @@ private fun SearchPage(
                     .ifEmpty { fallbackApps }
                     .filterNot { it.id in state.pinnedIds }
             }
-            // Las apps ancladas ocupan sus posiciones y los huecos visibles se reparten
-            // dinámicamente entre Frecuentes y Recientes (sin duplicar ancladas ni entre sí).
-            BoxWithConstraints(
-                modifier = if (wrapHeight) Modifier.fillMaxWidth() else Modifier.weight(1f).fillMaxWidth()
-            ) {
+            val renderGrid: @Composable (Dp, Dp) -> Unit = { availWidth, availHeight ->
                 val cols = columns.coerceIn(3, 6)
                 val density = LocalDensity.current
-                val usableWidth = (maxWidth - 8.dp - (spacingDp * (cols - 1)).dp).coerceAtLeast(80.dp)
+                val usableWidth = (availWidth - 8.dp - (spacingDp * (cols - 1)).dp).coerceAtLeast(80.dp)
                 val cellWidth = usableWidth / cols
                 val baseIcon = (cellWidth * 0.58f).coerceIn(26.dp, 50.dp)
                 val iconSize = (baseIcon * iconScale.coerceIn(0.75f, 1.35f))
@@ -3080,8 +3175,8 @@ private fun SearchPage(
                 val labelHeight = if (showLabels) with(density) { 13.sp.toDp() } + 2.dp else 0.dp
                 val rowHeight = iconSize + 4.dp + labelHeight
                 val rowStride = (rowHeight + spacingDp.dp).coerceAtLeast(36.dp)
-                val measuredRows = if (maxHeight != Dp.Infinity && maxHeight > 0.dp) {
-                    ((maxHeight + spacingDp.dp + rowStride * 0.18f) / rowStride).toInt().coerceAtLeast(1)
+                val measuredRows = if (availHeight != Dp.Infinity && availHeight > 0.dp) {
+                    ((availHeight + spacingDp.dp + rowStride * 0.18f) / rowStride).toInt().coerceAtLeast(1)
                 } else 0
                 val effectiveFillSlots = maxOf(minFillSlots, measuredRows * cols)
 
@@ -3157,8 +3252,24 @@ private fun SearchPage(
                         isActivePage = isActivePage,
                         reopenNonce = reopenNonce,
                         smoothResetToken = smoothResetToken,
-                        onScrollAwayChange = onPanStateChange
+                        onScrollAwayChange = onPanStateChange,
+                        resolvedIconSize = iconSize
                     )
+                }
+            }
+            // Las apps ancladas ocupan sus posiciones y los huecos visibles se reparten
+            // dinámicamente entre Frecuentes y Recientes (sin duplicar ancladas ni entre sí).
+            if (targetPanelWidth != Dp.Unspecified && targetPanelHeight != Dp.Unspecified && !wrapHeight) {
+                val availWidth = (targetPanelWidth - 28.dp).coerceAtLeast(120.dp)
+                val availHeight = (targetPanelHeight - 66.dp).coerceAtLeast(120.dp)
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    renderGrid(availWidth, availHeight)
+                }
+            } else {
+                BoxWithConstraints(
+                    modifier = if (wrapHeight) Modifier.fillMaxWidth() else Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    renderGrid(maxWidth, maxHeight)
                 }
             }
         } else {

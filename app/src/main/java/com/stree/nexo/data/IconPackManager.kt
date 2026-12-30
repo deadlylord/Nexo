@@ -113,6 +113,7 @@ object IconPackManager {
             }
             cachedPack = null
         }
+        AppIconCache.clear()
     }
 
     fun resolveIcon(

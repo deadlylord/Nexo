@@ -202,6 +202,17 @@ fun SettingsScreen(
     }
     val usageGranted = remember(resumeTick) { UsageStore(context).hasUsageAccess() }
     val mediaAccessGranted = remember(resumeTick) { MediaControlService.isAuthorized(context) }
+    var floatingBubbleEnabled by remember(resumeTick) { mutableStateOf(Prefs.floatingBubbleEnabled(context)) }
+    val onToggleFloatingBubble: (Boolean) -> Unit = { enabled ->
+        Haptics.perform(context)
+        floatingBubbleEnabled = enabled
+        Prefs.setFloatingBubbleEnabled(context, enabled)
+        if (!enabled) {
+            com.stree.nexo.floating.FloatingWindowRegistry.clearAll(context)
+        } else {
+            EdgePanelService.syncFloatingBubble(context)
+        }
+    }
 
     val filters = SettingsSectionFilter.entries
     val pagerState = rememberPagerState(
@@ -255,6 +266,8 @@ fun SettingsScreen(
                                 panelSide = panelSide,
                                 overlayGranted = overlayGranted,
                                 batteryUnrestricted = batteryUnrestricted,
+                                floatingBubbleEnabled = floatingBubbleEnabled,
+                                onToggleFloatingBubble = onToggleFloatingBubble,
                                 onTogglePanel = onTogglePanel,
                                 onSideChange = onSideChange,
                                 onOpenOverlayPermission = onOpenOverlayPermission,
@@ -321,6 +334,23 @@ fun SettingsScreen(
                                     subtitle = "Vibración sutil al abrir resultados, fijar iconos o usar gestos del borde",
                                     checked = hapticsEnabled,
                                     onCheckedChange = onToggleHaptics
+                                )
+                            }
+                        }
+
+                        item {
+                            SettingsSectionCard(
+                                title = "Ventanas flotantes",
+                                subtitle = "Evita burbujas duplicadas si tu celular ya incluye una propia",
+                                icon = Icons.Filled.Layers,
+                                badgeText = if (floatingBubbleEnabled) "Activa" else "Desactivada",
+                                badgeActive = floatingBubbleEnabled
+                            ) {
+                                SwitchRow(
+                                    title = "Burbuja flotante de Nexo",
+                                    subtitle = "Desactívala para evitar burbujas duplicadas cuando tu celular ya tiene su propia burbuja del sistema",
+                                    checked = floatingBubbleEnabled,
+                                    onCheckedChange = onToggleFloatingBubble
                                 )
                             }
                         }
@@ -619,6 +649,8 @@ private fun PanelHeroCard(
     panelSide: PanelSide,
     overlayGranted: Boolean,
     batteryUnrestricted: Boolean,
+    floatingBubbleEnabled: Boolean,
+    onToggleFloatingBubble: (Boolean) -> Unit,
     onTogglePanel: (Boolean) -> Unit,
     onSideChange: (PanelSide) -> Unit,
     onOpenOverlayPermission: () -> Unit,
@@ -841,8 +873,7 @@ private fun PanelHeroCard(
 
             Spacer(Modifier.height(10.dp))
 
-            // Burbuja y menú profesional de ventanas flotantes
-            var floatingBubbleEnabled by remember { mutableStateOf(Prefs.floatingBubbleEnabled(context)) }
+            // Burbuja flotante de Nexo
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
@@ -856,28 +887,19 @@ private fun PanelHeroCard(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = "Burbuja y menú flotante",
+                            text = "Burbuja flotante de Nexo",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Al minimizar una ventana flotante queda en burbuja: 1 toque reabre en flotante, doble toque abre menú y pantalla dividida",
+                            text = "Muestra la burbuja de Nexo al usar ventanas flotantes. Desactívala si tu celular ya tiene su propia burbuja",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
                         checked = floatingBubbleEnabled,
-                        onCheckedChange = { enabled ->
-                            Haptics.perform(context)
-                            floatingBubbleEnabled = enabled
-                            Prefs.setFloatingBubbleEnabled(context, enabled)
-                            if (!enabled) {
-                                com.stree.nexo.floating.FloatingWindowRegistry.clearAll(context)
-                            } else {
-                                EdgePanelService.syncFloatingBubble(context)
-                            }
-                        }
+                        onCheckedChange = onToggleFloatingBubble
                     )
                 }
             }

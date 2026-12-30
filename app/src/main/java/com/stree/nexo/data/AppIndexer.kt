@@ -1,5 +1,6 @@
 package com.stree.nexo.data
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
@@ -24,28 +25,23 @@ class AppIndexer(private val context: Context) {
                 if (packageName == context.packageName) return@mapNotNull null
                 if (!seenPackages.add(packageName)) return@mapNotNull null
 
-                val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-                    ?: return@mapNotNull null
-
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val activityName = resolveInfo.activityInfo.name
+                val launchIntent = Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setComponent(ComponentName(packageName, activityName))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
                 val label = resolveInfo.loadLabel(packageManager).toString()
-                val defaultIcon = runCatching { resolveInfo.loadIcon(packageManager) }.getOrNull()
-                val resolvedIcon = IconPackManager.resolveIcon(
-                    context = context,
-                    packageName = packageName,
-                    activityName = resolveInfo.activityInfo.name,
-                    fallback = defaultIcon
-                )
                 SearchItem(
                     id = "app:$packageName",
                     title = label,
                     subtitle = "Aplicación",
                     type = ItemType.APP,
                     keywords = "$label $packageName",
-                    icon = resolvedIcon,
+                    icon = null,
                     intent = launchIntent,
-                    packageName = packageName
+                    packageName = packageName,
+                    activityName = activityName
                 )
             }
             .sortedBy { it.title.lowercase() }
@@ -101,9 +97,10 @@ class AppIndexer(private val context: Context) {
                     subtitle = app.title,
                     type = ItemType.SHORTCUT,
                     keywords = "$label ${app.title}",
-                    icon = icon ?: app.icon,
+                    icon = icon,
                     packageName = packageName,
-                    shortcutId = shortcut.id
+                    shortcutId = shortcut.id,
+                    activityName = app.activityName
                 )
             }
         }

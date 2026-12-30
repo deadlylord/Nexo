@@ -84,7 +84,8 @@ data class SearchItem(
     val packageName: String? = null,
     val shortcutId: String? = null,
     val phoneNumber: String? = null,
-    val photoUri: String? = null
+    val photoUri: String? = null,
+    val activityName: String? = null
 )
 
 data class ResultSection(
