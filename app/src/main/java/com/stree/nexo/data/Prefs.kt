@@ -284,6 +284,13 @@ object Prefs {
         prefs(context).edit().putStringSet("hidden_panel_pages", hidden).apply()
     }
 
+    fun hiddenApps(context: Context): Set<String> =
+        prefs(context).getStringSet("hidden_panel_apps", emptySet())?.toSet().orEmpty()
+
+    fun setHiddenApps(context: Context, packages: Set<String>) {
+        prefs(context).edit().putStringSet("hidden_panel_apps", packages.toSet()).apply()
+    }
+
     fun animatePanelIcons(context: Context): Boolean = prefs(context).getBoolean("animate_panel_icons", true)
 
     fun quickDrawerExpanded(context: Context): Boolean = prefs(context).getBoolean("quick_drawer_expanded", false)

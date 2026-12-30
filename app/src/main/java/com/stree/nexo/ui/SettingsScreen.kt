@@ -313,6 +313,9 @@ fun SettingsScreen(
                         item {
                             PanelOrderCard()
                         }
+                        item {
+                            HiddenAppsCard(onRefresh = onRefresh)
+                        }
                     }
 
                     SettingsSectionFilter.SYSTEM -> {
@@ -4420,6 +4423,102 @@ private fun PanelOrderCard() {
             }
         }
     }
+}
+
+@Composable
+private fun HiddenAppsCard(onRefresh: () -> Unit) {
+    val context = LocalContext.current
+    var hidden by remember { mutableStateOf(Prefs.hiddenApps(context)) }
+    var showDialog by remember { mutableStateOf(false) }
+
+    SettingsSectionCard(
+        title = "Aplicaciones ocultas",
+        subtitle = "Lista negra del panel principal, recientes, atajos y búsqueda",
+        icon = Icons.Filled.Apps,
+        badgeText = if (hidden.isEmpty()) "Ninguna" else "${hidden.size} oculta${if (hidden.size == 1) "" else "s"}",
+        badgeActive = hidden.isNotEmpty()
+    ) {
+        Text(
+            text = "Las apps marcadas dejan de aparecer en el panel sin desinstalarse ni borrar sus anclajes. La lista de notificaciones de la Isla Dinámica sigue siendo independiente.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+        )
+        TextButton(
+            onClick = { showDialog = true },
+            modifier = Modifier.padding(horizontal = 8.dp)
+        ) {
+            Text("Gestionar lista negra")
+        }
+    }
+
+    if (showDialog) {
+        HiddenAppsDialog(
+            hidden = hidden,
+            onUpdate = { updated ->
+                hidden = updated
+                Prefs.setHiddenApps(context, updated)
+                SearchRepository.invalidateCache()
+                onRefresh()
+            },
+            onDismiss = { showDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun HiddenAppsDialog(
+    hidden: Set<String>,
+    onUpdate: (Set<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var query by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        apps = loadSettingsApps(context)
+    }
+    val filtered = remember(apps, query) {
+        val term = query.trim()
+        if (term.isEmpty()) {
+            apps
+        } else {
+            apps.filter { (pkg, label) ->
+                label.contains(term, ignoreCase = true) || pkg.contains(term, ignoreCase = true)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Aplicaciones ocultas") },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Buscar aplicación…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                    items(filtered, key = { it.first }) { (pkg, label) ->
+                        SwitchRow(
+                            title = label,
+                            subtitle = pkg,
+                            checked = pkg in hidden,
+                            onCheckedChange = { shouldHide ->
+                                onUpdate(if (shouldHide) hidden + pkg else hidden - pkg)
+                            }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Listo") }
+        }
+    )
 }
 
 private fun pageIcon(page: PanelPage): ImageVector = when (page) {

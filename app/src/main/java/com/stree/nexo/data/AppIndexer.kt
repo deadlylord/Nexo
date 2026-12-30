@@ -18,11 +18,13 @@ class AppIndexer(private val context: Context) {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
 
         val seenPackages = HashSet<String>()
+        val hiddenPackages = Prefs.hiddenApps(context)
 
         return packageManager.queryIntentActivities(intent, 0)
             .mapNotNull { resolveInfo ->
                 val packageName = resolveInfo.activityInfo.packageName
                 if (packageName == context.packageName) return@mapNotNull null
+                if (packageName in hiddenPackages) return@mapNotNull null
                 if (!seenPackages.add(packageName)) return@mapNotNull null
 
                 val activityName = resolveInfo.activityInfo.name
